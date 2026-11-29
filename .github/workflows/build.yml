@@ -160,6 +160,7 @@ jobs:
           import net.minecraft.entity.player.PlayerEntity;
           import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
           import net.minecraft.util.Hand;
+          import net.minecraft.util.math.Box;
           import net.minecraft.util.math.MathHelper;
           import net.minecraft.util.math.Vec3d;
 
@@ -177,7 +178,7 @@ jobs:
                   if (t == null) return;
 
                   Vec3d eyes = p.getEyePos();
-                  Vec3d box = t.getBoundingBox().getClosestPoint(eyes);
+                  Vec3d box = closest(t.getBoundingBox(), eyes);
                   // слегка гуляющая точка прицела внутри тела, не идеально в центр
                   Vec3d aim = new Vec3d(box.x + (R.nextDouble() - .5) * .15, box.y + (R.nextDouble() - .5) * .2, box.z + (R.nextDouble() - .5) * .15);
                   double dx = aim.x - eyes.x, dy = aim.y - eyes.y, dz = aim.z - eyes.z;
@@ -202,13 +203,19 @@ jobs:
 
                   if (skip > 0) { skip--; return; }
                   boolean aimed = Math.abs(MathHelper.wrapDegrees(wy - yaw)) < 10f && Math.abs(wp - pitch) < 12f;
-                  double dist = eyes.distanceTo(t.getBoundingBox().getClosestPoint(eyes));
+                  double dist = eyes.distanceTo(closest(t.getBoundingBox(), eyes));
                   if (aimed && dist <= Config.range && p.getAttackCooldownProgress(0.5f) >= cdNeed) {
                       if (R.nextFloat() >= Config.missChance) mc.interactionManager.attackEntity(p, t);
                       p.swingHand(Hand.MAIN_HAND);
                       cdNeed = 0.9f + R.nextFloat() * 0.1f; // случайный порог заряда
                       skip = R.nextInt(3);                   // случайная пауза до 2 тиков
                   }
+              }
+
+              private static Vec3d closest(Box b, Vec3d v) {
+                  return new Vec3d(MathHelper.clamp(v.x, b.minX, b.maxX),
+                          MathHelper.clamp(v.y, b.minY, b.maxY),
+                          MathHelper.clamp(v.z, b.minZ, b.maxZ));
               }
 
               private static LivingEntity pick(MinecraftClient mc, ClientPlayerEntity p) {
@@ -221,7 +228,7 @@ jobs:
                               || (Config.mobs && e instanceof Monster);
                       if (!ok) continue;
                       if (Config.needLos && !p.canSee(e)) continue;
-                      double d = eyes.distanceTo(e.getBoundingBox().getClosestPoint(eyes));
+                      double d = eyes.distanceTo(closest(e.getBoundingBox(), eyes));
                       if (d > Config.range) continue;
                       Vec3d c = e.getBoundingBox().getCenter();
                       float yaw = (float) (MathHelper.atan2(c.z - eyes.z, c.x - eyes.x) * 180 / Math.PI) - 90f;
