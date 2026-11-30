@@ -1859,4 +1859,381 @@ jobs:
 
               public static void save() {
                   try {
-                      StringBuilder sb = new StringBu
+                      StringBuilder sb = new StringBuilder();
+                      sb.append("v1 ").append(fitA).append(' ').append(fitB).append(' ').append(reactMs).append(' ').append(clickMs).append('\n');
+                      for (Leg l : legs) {
+                          sb.append(l.id).append(' ').append(l.durMs);
+                          for (int k = 0; k < N; k++) sb.append(' ').append(l.along[k]).append(' ').append(l.perp[k]);
+                          sb.append('\n');
+                      }
+                      Files.writeString(file(), sb.toString());
+                  } catch (IOException | RuntimeException e) {
+                      System.err.println("[aura] neuro save failed: " + e);
+                  }
+              }
+
+              public static void load() {
+                  try {
+                      Path f = file();
+                      if (!Files.exists(f)) return;
+                      List<String> lines = Files.readAllLines(f);
+                      String[] h = lines.get(0).trim().split(" ");
+                      if (!h[0].equals("v1")) return;
+                      float a = Float.parseFloat(h[1]), b = Float.parseFloat(h[2]);
+                      float rc = Float.parseFloat(h[3]), cl = Float.parseFloat(h[4]);
+                      List<Leg> out = new ArrayList<>();
+                      for (int i = 1; i < lines.size(); i++) {
+                          String[] p = lines.get(i).trim().split(" ");
+                          if (p.length != 2 + 2 * N) continue;
+                          Leg l = new Leg();
+                          l.id = Float.parseFloat(p[0]);
+                          l.durMs = Float.parseFloat(p[1]);
+                          for (int k = 0; k < N; k++) {
+                              l.along[k] = Float.parseFloat(p[2 + 2 * k]);
+                              l.perp[k] = Float.parseFloat(p[3 + 2 * k]);
+                          }
+                          out.add(l);
+                      }
+                      legs.clear();
+                      legs.addAll(out);
+                      fitA = a; fitB = b; reactMs = rc; clickMs = cl;
+                  } catch (IOException | RuntimeException e) {
+                      legs.clear();
+                      System.err.println("[aura] neuro load failed: " + e);
+                  }
+              }
+
+              public static void reset() {
+                  legs.clear();
+                  try { Files.deleteIfExists(file()); } catch (IOException ignored) { }
+              }
+          }
+          EOF_FILE
+          cat > src/main/java/example/NeuroTrainScreen.java <<'EOF_FILE'
+          package example;
+
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.Random;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.gui.Click;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.text.Text;
+
+          /** Обучение Neuro: кликай по кружкам минимум минуту, пока идёт запись траекторий курсора. */
+          public class NeuroTrainScreen extends Screen {
+              private final Random rnd = new Random();
+              private final List<double[]> samples = new ArrayList<>();
+              private final List<Neuro.Leg> session = new ArrayList<>();
+              private double cx = -1, cy, cr = 14;
+              private long startNs, spawnNs;
+              private boolean started;
+              private int hits, misses;
+              private double mx, my;
+              private boolean moveSeen;
+              private String note = "";
+
+              public NeuroTrainScreen() { super(Text.literal("Neuro")); }
+
+              @Override
+              protected void init() {
+                  if (cx < 0) spawn(width / 2.0, height / 2.0);
+              }
+
+              private void spawn(double px, double py) {
+                  cr = 9 + rnd.nextDouble() * 11;
+                  double minX = cr + 12, maxX = width - cr - 12, minY = cr + 56, maxY = height - cr - 40;
+                  double nx = px, ny = py;
+                  boolean ok = false;
+                  for (int i = 0; i < 24 && !ok; i++) {
+                      double ang = rnd.nextDouble() * Math.PI * 2;
+                      double d = 40 + Math.pow(rnd.nextDouble(), 1.4) * width * 0.55;
+                      nx = px + Math.cos(ang) * d;
+                      ny = py + Math.sin(ang) * d;
+                      ok = nx >= minX && nx <= maxX && ny >= minY && ny <= maxY;
+                  }
+                  if (!ok) {
+                      nx = minX + rnd.nextDouble() * Math.max(1, maxX - minX);
+                      ny = minY + rnd.nextDouble() * Math.max(1, maxY - minY);
+                  }
+                  cx = nx;
+                  cy = ny;
+                  samples.clear();
+                  samples.add(new double[]{0, px, py});
+                  spawnNs = System.nanoTime();
+              }
+
+              private double elapsed() { return started ? (System.nanoTime() - startNs) / 1e9 : 0; }
+
+              private boolean ready() { return elapsed() >= Neuro.MIN_SECONDS && session.size() >= Neuro.MIN_LEGS; }
+
+              /** Дробные координаты мыши; если сигнатура в этой версии другая, метод просто не вызовется. */
+              public void mouseMoved(double x, double y) {
+                  mx = x;
+                  my = y;
+                  moveSeen = true;
+              }
+
+              @Override
+              public void render(DrawContext c, int mouseX, int mouseY, float delta) {
+                  super.render(c, mouseX, mouseY, delta);
+                  c.fill(0, 0, width, height, 0x66000000);
+
+                  double px = moveSeen ? mx : mouseX, py = moveSeen ? my : mouseY;
+                  if (samples.size() < 6000) samples.add(new double[]{(System.nanoTime() - spawnNs) / 1e6, px, py});
+
+                  double el = elapsed();
+                  centered(c, Lang.t("Neuro training: click the circles"), 12, 0xFFFFFFFF);
+                  int bw = 200, bx = (width - bw) / 2;
+                  Ui.rr(c, bx, 28, bw, 5, 2, 0x30FFFFFF);
+                  int fw = (int) (bw * Math.min(1.0, el / Neuro.MIN_SECONDS));
+                  if (fw > 3) Ui.rr(c, bx, 28, fw, 5, 2, 0xE6FFFFFF);
+                  if (!started) centered(c, Lang.t("Click the circle to start (60 s minimum)"), 38, 0xB0FFFFFF);
+                  else centered(c, String.format(Lang.t("%d / 60 s   moves: %d   misses: %d"), (int) el, session.size(), misses), 38, 0xB0FFFFFF);
+                  if (!note.isEmpty()) centered(c, note, 50, 0xFFFFC080);
+
+                  disc(c, cx, cy, cr + 2, 0x55FFFFFF);
+                  disc(c, cx, cy, cr, 0xEEFFFFFF);
+                  disc(c, cx, cy, Math.max(2, cr * 0.3), 0xFF202024);
+
+                  int by = height - 30;
+                  Ui.rr(c, 12, by, 70, 20, 10, 0x30FFFFFF);
+                  centeredIn(c, Lang.t("Cancel"), 12, 70, by + 6, 0xFFFFFFFF);
+                  if (ready()) {
+                      Ui.rr(c, (width - 120) / 2, by, 120, 20, 10, 0xB0FFFFFF);
+                      centeredIn(c, Lang.t("Done"), (width - 120) / 2, 120, by + 6, 0xFF0A0A0C);
+                  } else if (started) {
+                      centered(c, String.format(Lang.t("%d s left, you can go longer"), Math.max(0, (int) Math.ceil(Neuro.MIN_SECONDS - el))), by + 6, 0x80FFFFFF);
+                  }
+              }
+
+              @Override
+              public boolean mouseClicked(Click click, boolean doubled) {
+                  if (click.button() != 0) return super.mouseClicked(click, doubled);
+                  double x = click.x(), y = click.y();
+                  int by = height - 30;
+                  if (x >= 12 && x <= 82 && y >= by && y <= by + 20) {
+                      MinecraftClient.getInstance().setScreen(new GlassScreen());
+                      return true;
+                  }
+                  if (ready() && x >= (width - 120) / 2.0 && x <= (width + 120) / 2.0 && y >= by && y <= by + 20) {
+                      if (Neuro.commit(session)) MinecraftClient.getInstance().setScreen(new GlassScreen());
+                      else note = Lang.t("Not enough clean moves, keep clicking");
+                      return true;
+                  }
+                  if (Math.hypot(x - cx, y - cy) <= cr + 1.5) {
+                      long now = System.nanoTime();
+                      if (!started) {
+                          started = true;
+                          startNs = now;
+                      } else {
+                          samples.add(new double[]{(now - spawnNs) / 1e6, x, y});
+                          Neuro.Leg leg = Neuro.build(samples, cr);
+                          if (leg != null) session.add(leg);
+                          hits++;
+                      }
+                      spawn(x, y);
+                  } else {
+                      misses++;
+                  }
+                  return true;
+              }
+
+              private void centered(DrawContext c, String s, int y, int col) {
+                  c.drawText(textRenderer, Ui.styled(s), (width - textRenderer.getWidth(Ui.styled(s))) / 2, y, col, false);
+              }
+
+              private void centeredIn(DrawContext c, String s, int x, int w, int y, int col) {
+                  c.drawText(textRenderer, Ui.styled(s), x + (w - textRenderer.getWidth(Ui.styled(s))) / 2, y, col, false);
+              }
+
+              private static void disc(DrawContext c, double x, double y, double r, int col) {
+                  int ri = (int) Math.ceil(r), xi = (int) Math.round(x), yi = (int) Math.round(y);
+                  for (int dy = -ri; dy <= ri; dy++) {
+                      double w2 = r * r - dy * dy;
+                      if (w2 < 0) continue;
+                      int w = (int) Math.round(Math.sqrt(w2));
+                      c.fill(xi - w, yi + dy, xi + w, yi + dy + 1, col);
+                  }
+              }
+          }
+          EOF_FILE
+          cat > src/main/java/example/Visuals.java <<'EOF_FILE'
+          package example;
+
+          import java.util.ArrayList;
+          import java.util.Iterator;
+          import java.util.List;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.network.ClientPlayerEntity;
+          import net.minecraft.entity.Entity;
+          import net.minecraft.particle.DustParticleEffect;
+          import net.minecraft.particle.ParticleTypes;
+
+          /** Визуалы на частицах: китайская шляпа, кольцо под целью, искры при ударе. */
+          public class Visuals {
+              private static long t;
+              private static boolean wasGround = true;
+              private static final List<double[]> circles = new ArrayList<>(); // x, y, z, возраст
+              private static final List<double[]> bubbles = new ArrayList<>(); // x, y, z, возраст, радиус цели
+
+
+              public static void tick(MinecraftClient mc) {
+                  if (mc.world == null || mc.player == null) return;
+                  t++;
+                  ClientPlayerEntity me = mc.player;
+                  boolean g = me.isOnGround();
+                  if (Config.jumpCircles && wasGround && !g && me.getVelocity().y > 0.1) circles.add(new double[]{me.getX(), me.getY() + 0.05, me.getZ(), 0});
+                  wasGround = g;
+                  tickCircles(mc);
+                  tickBubbles(mc);
+                  if (Config.halo && !mc.options.getPerspective().isFirstPerson()) halo(mc, me);
+                  if (Config.trails && me.getVelocity().horizontalLengthSquared() > 0.0004) {
+                      dust(mc, me.getX() + (Math.random() - 0.5) * 0.3, me.getY() + 0.1 + Math.random() * 0.2, me.getZ() + (Math.random() - 0.5) * 0.3, rainbow((t % 100) / 100f));
+                  }
+                  if (Config.chinaHatSelf && !mc.options.getPerspective().isFirstPerson()) hat(mc, mc.player, 0f);
+                  Entity tg = KillAura.currentTarget();
+                  if (tg != null) {
+                      if (Config.chinaHatTarget) hat(mc, tg, 0.5f);
+                      if (Config.targetRing) ring(mc, tg);
+                  }
+              }
+
+              /** Конус над головой: большое кольцо у основания, малое посередине, точка на вершине. */
+              private static void hat(MinecraftClient mc, Entity e, float shift) {
+                  double top = e.getY() + e.getHeight() + 0.02;
+                  double rot = t * 0.15;
+                  float hue = (t % 90) / 90f + shift;
+                  for (int j = 0; j < 4; j++) {
+                      double a = rot + j * Math.PI / 2;
+                      dust(mc, e.getX() + Math.cos(a) * 0.55, top + 0.03, e.getZ() + Math.sin(a) * 0.55, rainbow(hue + j * 0.02f));
+                  }
+                  for (int j = 0; j < 2; j++) {
+                      double a = -rot * 1.3 + j * Math.PI;
+                      dust(mc, e.getX() + Math.cos(a) * 0.28, top + 0.24, e.getZ() + Math.sin(a) * 0.28, rainbow(hue + 0.1f));
+                  }
+                  dust(mc, e.getX(), top + 0.46, e.getZ(), rainbow(hue + 0.2f));
+              }
+
+              private static void ring(MinecraftClient mc, Entity e) {
+                  double rad = 0.75 + 0.12 * Math.sin(t * 0.2);
+                  float hue = (t % 120) / 120f;
+                  for (int j = 0; j < 3; j++) {
+                      double a = t * 0.22 + j * Math.PI * 2 / 3;
+                      dust(mc, e.getX() + Math.cos(a) * rad, e.getY() + 0.06, e.getZ() + Math.sin(a) * rad, rainbow(hue + j * 0.05f));
+                  }
+              }
+
+              /** Круг, расходящийся от места прыжка. */
+              private static void tickCircles(MinecraftClient mc) {
+                  for (Iterator<double[]> it = circles.iterator(); it.hasNext(); ) {
+                      double[] c = it.next();
+                      double rad = 0.3 + c[3] * 0.13;
+                      float hue = (float) (c[3] / 30.0) + (t % 60) / 60f;
+                      for (int j = 0; j < 10; j++) {
+                          double a = (j + Math.random()) * Math.PI * 2 / 10;
+                          dust(mc, c[0] + Math.cos(a) * rad, c[1], c[2] + Math.sin(a) * rad, rainbow(hue));
+                      }
+                      if (++c[3] > 14) it.remove();
+                  }
+              }
+
+              /** Пузырь: сфера из пыли вокруг цели, растёт и пропадает. */
+              private static void tickBubbles(MinecraftClient mc) {
+                  for (Iterator<double[]> it = bubbles.iterator(); it.hasNext(); ) {
+                      double[] b = it.next();
+                      double rad = b[4] + b[3] * 0.1;
+                      float hue = (float) (b[3] / 20.0) + (t % 80) / 80f;
+                      for (int j = 0; j < 14; j++) {
+                          double x = Math.random() * 2 - 1, y = Math.random() * 2 - 1, z = Math.random() * 2 - 1;
+                          double len = Math.sqrt(x * x + y * y + z * z);
+                          if (len < 1e-3) continue;
+                          dust(mc, b[0] + x / len * rad, b[1] + y / len * rad, b[2] + z / len * rad, rainbow(hue + (float) Math.random() * 0.1f));
+                      }
+                      if (++b[3] > 8) it.remove();
+                  }
+              }
+
+              /** Нимб: золотое кольцо над головой. */
+              private static void halo(MinecraftClient mc, Entity e) {
+                  double y = e.getY() + e.getHeight() + 0.3;
+                  for (int j = 0; j < 3; j++) {
+                      double a = t * 0.1 + j * Math.PI * 2 / 3;
+                      dust(mc, e.getX() + Math.cos(a) * 0.33, y, e.getZ() + Math.sin(a) * 0.33, 0xFFD060);
+                  }
+              }
+
+              public static void hit(MinecraftClient mc, Entity e) {
+                  if (Config.hitBubble && e != null) bubbles.add(new double[]{e.getX(), e.getY() + e.getHeight() * 0.5, e.getZ(), 0, Math.max(0.5, e.getWidth() * 0.8)});
+                  if (!Config.hitFx || mc.world == null || e == null) return;
+                  for (int i = 0; i < 6; i++) {
+                      mc.world.addParticleClient(ParticleTypes.ENCHANTED_HIT,
+                              e.getX() + (Math.random() - 0.5) * 0.5, e.getY() + e.getHeight() * (0.4 + Math.random() * 0.4), e.getZ() + (Math.random() - 0.5) * 0.5,
+                              (Math.random() - 0.5) * 0.2, 0.1, (Math.random() - 0.5) * 0.2);
+                  }
+              }
+
+              private static void dust(MinecraftClient mc, double x, double y, double z, int rgb) {
+                  mc.world.addParticleClient(new DustParticleEffect(rgb, 0.8f), x, y, z, 0, 0, 0);
+              }
+
+              private static int rainbow(float h) {
+                  h = h - (float) Math.floor(h);
+                  float s = 0.55f, v = 1f;
+                  int i = (int) (h * 6);
+                  float f = h * 6 - i;
+                  float p = v * (1 - s), q = v * (1 - f * s), tt = v * (1 - (1 - f) * s);
+                  float r, g, b;
+                  switch (i % 6) {
+                      case 0: r = v; g = tt; b = p; break;
+                      case 1: r = q; g = v; b = p; break;
+                      case 2: r = p; g = v; b = tt; break;
+                      case 3: r = p; g = q; b = v; break;
+                      case 4: r = tt; g = p; b = v; break;
+                      default: r = v; g = p; b = q; break;
+                  }
+                  return ((int) (r * 255) << 16) | ((int) (g * 255) << 8) | (int) (b * 255);
+              }
+          }
+          EOF_FILE
+      - name: download fonts
+        run: |
+          set -e
+          F=src/main/resources/assets/aura/font
+          mkdir -p $F
+          curl -fsSL -o $F/poppins.ttf https://raw.githubusercontent.com/google/fonts/main/ofl/poppins/Poppins-Medium.ttf
+          # Poppins без кириллицы: пробуем несколько шрифтов с кириллицей, берём первый рабочий
+          CYR=""
+          for u in \
+            "https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-Medium.ttf" \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/play/Play-Regular.ttf" \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/ptsans/PT_Sans-Web-Regular.ttf"; do
+            if curl -fsSL -o $F/cyr.ttf "$u" && [ "$(head -c 4 $F/cyr.ttf | od -An -tx1 | tr -d ' \n')" = "00010000" ]; then
+              CYR=1; echo "cyrillic font: $u"; break
+            fi
+          done
+          [ -n "$CYR" ] || { rm -f $F/cyr.ttf; echo "no cyrillic font, using vanilla fallback"; }
+          mk() {
+            {
+              echo '{ "providers": ['
+              echo "  { \"type\": \"ttf\", \"file\": \"aura:poppins.ttf\", \"size\": $2, \"oversample\": 4.0, \"shift\": [0.0, 0.0] },"
+              if [ -n "$CYR" ]; then
+                echo "  { \"type\": \"ttf\", \"file\": \"aura:cyr.ttf\", \"size\": $2, \"oversample\": 4.0, \"shift\": [0.0, 0.0] },"
+              fi
+              echo '  { "type": "reference", "id": "minecraft:include/default" },'
+              echo '  { "type": "reference", "id": "minecraft:include/unifont" }'
+              echo '] }'
+            } > $F/$1.json
+          }
+          mk ui 11.0
+          mk small 8.0
+          mk title 15.0
+          cat $F/ui.json
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 9.2.1 }
+      - run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: { name: mod, path: build/libs/*.jar }
