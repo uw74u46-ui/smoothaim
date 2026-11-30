@@ -36,7 +36,7 @@ jobs:
               modImplementation "net.fabricmc:fabric-loader:${loader_version}"
               modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_version}"
           }
-          tasks.withType(JavaCompile).configureEach { options.release = 21 }
+          tasks.withType(JavaCompile).configureEach { options.release = 21; options.encoding = 'UTF-8' }
           java { sourceCompatibility = JavaVersion.VERSION_21; targetCompatibility = JavaVersion.VERSION_21 }
           EOF_FILE
           mkdir -p src/main/resources
@@ -65,18 +65,28 @@ jobs:
 
           public class Config {
               public static boolean enabled = false;
-              public static int mode = 1;              // 0 Smooth, 1 FunTime, 2 SpookyTime
-              public static final String[] MODES = {"Smooth", "FunTime", "SpookyTime"};
+              public static int mode = 1;              // 0 Smooth, 1 FunTime, 2 SpookyTime, 3 Neuro
+              public static final String[] MODES = {"Smooth", "FunTime", "SpookyTime", "Neuro"};
               public static float range = 3.0f;
               public static float missChance = 0.10f;
               public static float rotSpeed = 0.40f;
               public static float fov = 180f;
+              public static boolean autoAttack = true; // бить самой, без клика мышью
+              public static boolean rayCheck = true;   // бить только если прицел реально внутри хитбокса
+              public static boolean sticky = true;     // держать цель, не прыгать на ближайшего каждый тик
+              public static boolean pauseOnUse = true; // не бить, пока ешь / держишь щит
               public static boolean needLos = true;
               public static boolean players = true;
               public static boolean mobs = true;
               public static boolean debug = true;      // строка состояния над хотбаром
 
+              public static float neuroSpeed = 1.0f;   // множитель скорости обученных движений
+
               public static boolean killFx = true;
+              public static boolean hitFx = true;
+              public static boolean chinaHatTarget = true;
+              public static boolean chinaHatSelf = true;
+              public static boolean targetRing = true;
               public static boolean snowWorld = false;
               public static boolean snowfall = false;
               public static boolean footprints = true;
@@ -98,6 +108,7 @@ jobs:
           public class AuraClient implements ClientModInitializer {
               @Override
               public void onInitializeClient() {
+                  Neuro.load();
                   KeyBinding.Category cat = KeyBinding.Category.create(Identifier.of("aura", "main"));
                   KeyBinding toggle = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                           "key.aura.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_R, cat));
@@ -119,6 +130,7 @@ jobs:
                       KillAura.attack(mc);
                       KillFx.tick(mc);
                       SnowFx.tick(mc);
+                      Visuals.tick(mc);
                   });
               }
           }
@@ -131,9 +143,11 @@ jobs:
           import java.util.List;
           import java.util.function.Consumer;
           import java.util.function.Supplier;
+          import net.minecraft.client.MinecraftClient;
           import net.minecraft.client.gui.Click;
           import net.minecraft.client.gui.DrawContext;
           import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.text.MutableText;
           import net.minecraft.text.Style;
           import net.minecraft.text.StyleSpriteSource;
           import net.minecraft.text.Text;
@@ -155,11 +169,21 @@ jobs:
                   }
               }
 
+              static int lastTab = 0;
+              private static final int MAX_ROWS = 8;
+              private static final int TAB_W = 54, TAB_STEP = 58;
+              private static final String[] TAB_NAMES = {"Combat", "Legit", "Visuals", "Neuro"};
               private final List<List<Row>> tabs = new ArrayList<>();
-              private static final String[] TAB_NAMES = {"Combat", "Visuals"};
-              private int tab = 0;
+              private final List<Row> combatNeuro;
+              private int tab = lastTab;
               private Row dragging;
-              private List<Row> rows() { return tabs.get(tab); }
+
+              private List<Row> rows() {
+                  if (tab == 0 && Config.mode == 3) return combatNeuro; // у режима Neuro появляется кнопка «Обучить»
+                  return tabs.get(tab);
+              }
+
+              static void openTrainer() { MinecraftClient.getInstance().setScreen(new NeuroTrainScreen()); }
 
               public GlassScreen() {
                   super(Text.literal("Aura"));
@@ -170,17 +194,39 @@ jobs:
                   combat.add(sl("Miss chance", 0f, 0.5f, () -> Config.missChance, v -> Config.missChance = v));
                   combat.add(sl("Rotation speed", 0.05f, 1f, () -> Config.rotSpeed, v -> Config.rotSpeed = v));
                   combat.add(sl("FOV", 30f, 360f, () -> Config.fov, v -> Config.fov = v));
-                  combat.add(tog("Line of sight", () -> Config.needLos, v -> Config.needLos = v));
-                  combat.add(tog("Players", () -> Config.players, v -> Config.players = v));
-                  combat.add(tog("Mobs", () -> Config.mobs, v -> Config.mobs = v));
-                  combat.add(tog("Debug line", () -> Config.debug, v -> Config.debug = v));
+                  combat.add(tog("Auto attack", () -> Config.autoAttack, v -> Config.autoAttack = v));
+                  combatNeuro = new ArrayList<>(combat);
+                  combatNeuro.add(2, cyc("Neuro", () -> Neuro.trained() ? "Переобучить" : "Обучить", GlassScreen::openTrainer));
+
+                  List<Row> legit = new ArrayList<>();
+                  legit.add(tog("Ray check", () -> Config.rayCheck, v -> Config.rayCheck = v));
+                  legit.add(tog("Sticky target", () -> Config.sticky, v -> Config.sticky = v));
+                  legit.add(tog("Line of sight", () -> Config.needLos, v -> Config.needLos = v));
+                  legit.add(tog("Pause on use", () -> Config.pauseOnUse, v -> Config.pauseOnUse = v));
+                  legit.add(tog("Players", () -> Config.players, v -> Config.players = v));
+                  legit.add(tog("Mobs", () -> Config.mobs, v -> Config.mobs = v));
+                  legit.add(tog("Debug line", () -> Config.debug, v -> Config.debug = v));
+
                   List<Row> vis = new ArrayList<>();
                   vis.add(tog("Kill effect (Shahed)", () -> Config.killFx, v -> Config.killFx = v));
+                  vis.add(tog("Hit sparks", () -> Config.hitFx, v -> Config.hitFx = v));
+                  vis.add(tog("China hat (target)", () -> Config.chinaHatTarget, v -> Config.chinaHatTarget = v));
+                  vis.add(tog("China hat (self)", () -> Config.chinaHatSelf, v -> Config.chinaHatSelf = v));
+                  vis.add(tog("Target ring", () -> Config.targetRing, v -> Config.targetRing = v));
                   vis.add(tog("Snow world", () -> Config.snowWorld, v -> Config.snowWorld = v));
                   vis.add(tog("Snowfall", () -> Config.snowfall, v -> Config.snowfall = v));
                   vis.add(tog("Footprints", () -> Config.footprints, v -> Config.footprints = v));
+
+                  List<Row> neuro = new ArrayList<>();
+                  neuro.add(cyc("Status", () -> Neuro.trained() ? Neuro.count() + " moves" : "не обучено", () -> {}));
+                  neuro.add(cyc("Training", () -> Neuro.trained() ? "Переобучить" : "Обучить", GlassScreen::openTrainer));
+                  neuro.add(sl("Neuro speed", 0.5f, 2f, () -> Config.neuroSpeed, v -> Config.neuroSpeed = v));
+                  neuro.add(cyc("Data", () -> "Сбросить", Neuro::reset));
+
                   tabs.add(combat);
+                  tabs.add(legit);
                   tabs.add(vis);
+                  tabs.add(neuro);
               }
 
               private static Row cyc(String n, Supplier<String> label, Runnable click) {
@@ -197,9 +243,10 @@ jobs:
                   return new Row(n, true, mi, ma, g, s);
               }
 
-              private int ph() { return HEAD + 10 * ROW_H + 14; }
+              private int ph() { return HEAD + MAX_ROWS * ROW_H + 14; }
               private int px() { return (width - PW) / 2; }
               private int py() { return (height - ph()) / 2; }
+              private int tabX(int i) { return px() + PW - 14 - TAB_STEP * (TAB_NAMES.length - i) + 2; }
 
               @Override
               public void render(DrawContext c, int mx, int my, float dt) {
@@ -217,10 +264,10 @@ jobs:
                   text(c, "AURA", x + 18, y + 16, 0xFFFFFFFF);
                   text(c, "client", x + 18, y + 30, 0x80FFFFFF);
                   for (int i = 0; i < TAB_NAMES.length; i++) {
-                      int tx = x + PW - 18 - 124 + i * 64;
-                      rr(c, tx, y + 14, 60, 20, 10, i == tab ? 0x48FFFFFF : 0x14FFFFFF);
-                      int tw = textRenderer.getWidth(Text.literal(TAB_NAMES[i]).setStyle(FONT));
-                      text(c, TAB_NAMES[i], tx + (60 - tw) / 2, y + 20, i == tab ? 0xFFFFFFFF : 0x90FFFFFF);
+                      int tx = tabX(i);
+                      rr(c, tx, y + 14, TAB_W, 20, 10, i == tab ? 0x48FFFFFF : 0x14FFFFFF);
+                      int tw = textRenderer.getWidth(styled(TAB_NAMES[i]));
+                      text(c, TAB_NAMES[i], tx + (TAB_W - tw) / 2, y + 20, i == tab ? 0xFFFFFFFF : 0x90FFFFFF);
                   }
                   c.fill(x + 14, y + HEAD - 4, x + PW - 14, y + HEAD - 3, 0x1CFFFFFF);
 
@@ -240,7 +287,7 @@ jobs:
                           rr(c, cx + fw - 4, ry + 7, 8, 10, 4, 0xFFFFFFFF);
                       } else if (r.label != null) {
                           String s = r.label.get();
-                          int sw = textRenderer.getWidth(Text.literal(s).setStyle(FONT));
+                          int sw = textRenderer.getWidth(styled(s));
                           rr(c, x + PW - 18 - sw - 16, ry + 3, sw + 16, 18, 9, 0x30FFFFFF);
                           text(c, s, x + PW - 18 - sw - 8, ry + 8, 0xFFFFFFFF);
                       } else {
@@ -260,8 +307,11 @@ jobs:
                   if (click.button() == 0) {
                       int x = px(), y = py();
                       for (int i = 0; i < TAB_NAMES.length; i++) {
-                          int tx = x + PW - 18 - 124 + i * 64;
-                          if (click.x() >= tx && click.x() <= tx + 60 && click.y() >= y + 14 && click.y() <= y + 34) { tab = i; return true; }
+                          int tx = tabX(i);
+                          if (click.x() >= tx && click.x() <= tx + TAB_W && click.y() >= y + 14 && click.y() <= y + 34) {
+                              tab = i; lastTab = i;
+                              return true;
+                          }
                       }
                       List<Row> rows = rows();
                       for (int i = 0; i < rows.size(); i++) {
@@ -302,7 +352,16 @@ jobs:
               // ---------- рисование ----------
 
               private void text(DrawContext c, String s, int x, int y, int col) {
-                  c.drawText(textRenderer, Text.literal(s).setStyle(FONT), x, y, col, false);
+                  c.drawText(textRenderer, styled(s), x, y, col, false);
+              }
+
+              /** Poppins без кириллицы: русские строки рисуем ванильным шрифтом, латиницу - Poppins. */
+              static Text styled(String s) {
+                  boolean latin = true;
+                  for (int i = 0; i < s.length(); i++) if (s.charAt(i) > 0x24F) { latin = false; break; }
+                  MutableText t = Text.literal(s);
+                  if (latin) t.setStyle(FONT);
+                  return t;
               }
 
               private static int inset(int r, int dy) {
@@ -311,7 +370,7 @@ jobs:
                   return (int) Math.round(r - Math.sqrt(Math.max(0, r * r - t * t)));
               }
 
-              private static void rr(DrawContext c, int x, int y, int w, int h, int r, int col) {
+              static void rr(DrawContext c, int x, int y, int w, int h, int r, int col) {
                   r = Math.min(r, Math.min(w, h) / 2);
                   for (int i = 0; i < r; i++) {
                       int in = inset(r, i);
@@ -368,6 +427,7 @@ jobs:
           cat > src/main/java/example/KillAura.java <<'EOF_FILE'
           package example;
 
+          import java.util.Optional;
           import java.util.Random;
           import net.minecraft.client.MinecraftClient;
           import net.minecraft.client.network.ClientPlayerEntity;
@@ -384,49 +444,108 @@ jobs:
           public class KillAura {
               private static final Random R = new Random();
 
-              // профили ротации: Smooth, FunTime, SpookyTime. Это настройки поведения, а не проверенный обход
-              private static final float[] SPEED = {1.00f, 1.15f, 0.80f};  // множитель скорости поворота
-              private static final float[] NOISE = {0.10f, 0.35f, 0.60f};  // дрожание прицела, градусы
-              private static final float[] CD_MIN = {0.95f, 0.93f, 0.96f}; // минимальный заряд удара
-              private static final int[] SKIP_MAX = {2, 1, 3};             // случайная пауза после удара, тики
-              private static final float[] MISS_MIN = {0.00f, 0.05f, 0.07f};
+              // профили ротации: Smooth, FunTime, SpookyTime, Neuro. Это настройки поведения, а не проверенный обход
+              private static final float[] SPEED = {1.00f, 1.15f, 0.80f, 1.00f};  // множитель скорости поворота
+              private static final float[] NOISE = {0.10f, 0.35f, 0.60f, 0.00f};  // дрожание прицела, градусы
+              private static final float[] CD_MIN = {0.95f, 0.93f, 0.96f, 0.94f}; // минимальный заряд удара
+              private static final int[] SKIP_MAX = {2, 1, 3, 2};                  // случайная пауза после удара, тики
+              private static final float[] MISS_MIN = {0.00f, 0.05f, 0.07f, 0.03f};
 
               private static float cdNeed = 0.95f;
               private static int skip = 0;
-              private static LivingEntity target;
-              private static boolean aimed;
+              private static LivingEntity target, prevTarget;
+              private static boolean aimed, anglesOk;
+              private static float sentYaw, sentPitch;      // поворот, который уйдёт на сервер в этом тике
+              private static double ox, oy = 0.65, oz;      // точка прицеливания внутри хитбокса (доли размеров), медленно «плывёт»
+              private static Neuro.Move move;
+              private static int waitTicks, arrived, clickNeed;
 
               static LivingEntity lastHit;   // для эффекта килла
               static long lastHitTime;
 
+              public static LivingEntity currentTarget() { return target; }
+
+              private static void forget() {
+                  prevTarget = null;
+                  move = null;
+                  waitTicks = 0;
+                  arrived = 0;
+              }
+
               public static void rotate(MinecraftClient mc) {
                   target = null;
                   aimed = false;
+                  anglesOk = false;
                   ClientPlayerEntity p = mc.player;
-                  if (!Config.enabled || p == null || mc.world == null || mc.interactionManager == null) return;
+                  if (!Config.enabled || p == null || mc.world == null || mc.interactionManager == null) { forget(); return; }
                   if (mc.currentScreen != null || !p.isAlive()) return;
+                  int m = Config.mode;
+                  if (m == 3 && !Neuro.trained()) { forget(); return; }
 
                   LivingEntity t = pick(mc, p);
-                  if (t == null) return;
+                  if (t == null) { forget(); return; }
                   target = t;
-                  int m = Config.mode;
+                  if (t != prevTarget) {
+                      prevTarget = t;
+                      move = null;
+                      arrived = 0;
+                      waitTicks = m == 3 ? Neuro.reactionTicks() : 0;
+                      clickNeed = m == 3 ? Neuro.clickTicks() : 0;
+                      ox = (R.nextDouble() - .5) * 0.3;
+                      oz = (R.nextDouble() - .5) * 0.3;
+                      oy = 0.55 + R.nextDouble() * 0.25;
+                  }
+                  ox = MathHelper.clamp(ox + R.nextGaussian() * 0.015, -0.2, 0.2);
+                  oz = MathHelper.clamp(oz + R.nextGaussian() * 0.015, -0.2, 0.2);
+                  oy = MathHelper.clamp(oy + R.nextGaussian() * 0.015, 0.45, 0.85);
 
                   Vec3d eyes = p.getEyePos();
-                  Vec3d box = closest(t.getBoundingBox(), eyes);
-                  Vec3d aim = new Vec3d(box.x + (R.nextDouble() - .5) * .12, box.y + (R.nextDouble() - .5) * .16, box.z + (R.nextDouble() - .5) * .12);
+                  Box bb = t.getBoundingBox();
+                  Vec3d c = bb.getCenter();
+                  // точка ВНУТРИ хитбокса: раньше целились в ближайшую грань, и прицел цеплял край, а не тело
+                  Vec3d aim = new Vec3d(c.x + ox * bb.getLengthX(), bb.minY + oy * bb.getLengthY(), c.z + oz * bb.getLengthZ());
                   double dx = aim.x - eyes.x, dy = aim.y - eyes.y, dz = aim.z - eyes.z;
                   float wy = (float) (MathHelper.atan2(dz, dx) * 180 / Math.PI) - 90f;
                   float wp = (float) -(MathHelper.atan2(dy, Math.hypot(dx, dz)) * 180 / Math.PI);
 
                   float ey = MathHelper.wrapDegrees(wy - p.getYaw());
                   float ep = wp - p.getPitch();
-                  float diff = (float) Math.hypot(ey, ep);
-                  float ease = 0.45f + Math.min(1f, diff / 40f) * 0.75f; // быстрее вдали, плавнее вблизи
-                  float k = Math.min(1f, Config.rotSpeed * SPEED[m] * ease * (0.85f + R.nextFloat() * 0.3f));
+                  float dyaw, dpit;
 
-                  float dyaw = ey * k + (float) R.nextGaussian() * NOISE[m];
-                  float dpit = ep * k + (float) R.nextGaussian() * NOISE[m] * 0.6f;
+                  if (m == 3) {
+                      if (waitTicks > 0) {
+                          waitTicks--;          // «реакция» на новую цель
+                          dyaw = 0f;
+                          dpit = 0f;
+                      } else {
+                          float err = (float) Math.hypot(ey, ep);
+                          if (move == null && err > 3f) {
+                              float widthDeg = (float) Math.toDegrees(2 * Math.atan(0.5 * bb.getLengthX() / Math.max(0.5, eyes.distanceTo(aim))));
+                              move = Neuro.begin(err, widthDeg, p.getYaw(), p.getPitch());
+                          }
+                          if (move != null) {
+                              float ty = MathHelper.wrapDegrees(wy - move.sy);
+                              float tp = wp - move.sp;
+                              float[] o = move.step(ty, tp);
+                              dyaw = MathHelper.wrapDegrees(move.sy + o[0] - p.getYaw());
+                              dpit = move.sp + o[1] - p.getPitch();
+                              if (move.done()) move = null;
+                          } else {
+                              // сопровождение: прицел чуть отстаёт от движущейся цели
+                              float k = 0.30f + R.nextFloat() * 0.2f;
+                              dyaw = ey * k + (float) R.nextGaussian() * 0.03f;
+                              dpit = ep * k + (float) R.nextGaussian() * 0.02f;
+                          }
+                      }
+                  } else {
+                      float diff = (float) Math.hypot(ey, ep);
+                      float ease = 0.45f + Math.min(1f, diff / 40f) * 0.75f; // быстрее вдали, плавнее вблизи
+                      float k = Math.min(1f, Config.rotSpeed * SPEED[m] * ease * (0.85f + R.nextFloat() * 0.3f));
+                      dyaw = ey * k + (float) R.nextGaussian() * NOISE[m];
+                      dpit = ep * k + (float) R.nextGaussian() * NOISE[m] * 0.6f;
+                  }
 
+                  // привязка к шагу мыши (GCD)
                   double f = mc.options.getMouseSensitivity().getValue() * 0.6 + 0.2;
                   float gcd = (float) (f * f * f * 8.0) * 0.15f;
                   dyaw = Math.round(dyaw / gcd) * gcd;
@@ -436,24 +555,37 @@ jobs:
                   float pitch = MathHelper.clamp(p.getPitch() + dpit, -90f, 90f);
                   p.setYaw(yaw);
                   p.setPitch(pitch);
+                  sentYaw = yaw;
+                  sentPitch = pitch;
 
-                  aimed = Math.abs(MathHelper.wrapDegrees(wy - yaw)) < 20f && Math.abs(wp - pitch) < 25f;
+                  anglesOk = Math.abs(MathHelper.wrapDegrees(wy - yaw)) < 20f && Math.abs(wp - pitch) < 25f;
               }
 
               public static void attack(MinecraftClient mc) {
                   ClientPlayerEntity p = mc.player;
                   if (p == null || !Config.enabled) return;
+                  if (Config.mode == 3 && !Neuro.trained()) {
+                      debug(p, "Neuro: нужно обучить (меню -> Neuro -> Обучить)");
+                      return;
+                  }
                   if (target == null) {
+                      arrived = 0;
                       debug(p, "no target  range=" + Config.range + " players=" + Config.players + " mobs=" + Config.mobs);
                       return;
                   }
                   Vec3d eyes = p.getEyePos();
-                  double dist = eyes.distanceTo(closest(target.getBoundingBox(), eyes));
+                  Box box = target.getBoundingBox();
+                  double dist = eyes.distanceTo(closest(box, eyes));
                   float cd = p.getAttackCooldownProgress(0.5f);
+                  aimed = Config.rayCheck ? rayHit(eyes, box) : anglesOk;
                   debug(p, target.getName().getString() + "  d=" + String.format("%.2f", dist)
                           + "  aim=" + (aimed ? "Y" : "N") + "  cd=" + String.format("%.2f", cd) + "  " + Config.MODES[Config.mode]);
 
-                  if (mc.interactionManager == null || !aimed || !target.isAlive()) return;
+                  if (!aimed) { arrived = 0; return; }
+                  if (!Config.autoAttack || mc.interactionManager == null || !target.isAlive()) return;
+                  if (Config.pauseOnUse && p.isUsingItem()) return;
+                  arrived++;
+                  if (arrived <= clickNeed) return;      // «задержка клика» после наводки
                   if (skip > 0) { skip--; return; }
                   if (dist <= Config.range && cd >= cdNeed) {
                       float miss = Math.max(Config.missChance, MISS_MIN[Config.mode]);
@@ -461,11 +593,22 @@ jobs:
                           mc.interactionManager.attackEntity(p, target);
                           lastHit = target;
                           lastHitTime = mc.world.getTime();
+                          Visuals.hit(mc, target);
                       }
                       p.swingHand(Hand.MAIN_HAND);
                       cdNeed = CD_MIN[Config.mode] + R.nextFloat() * (1f - CD_MIN[Config.mode]);
                       skip = R.nextInt(SKIP_MAX[Config.mode] + 1);
+                      clickNeed = Config.mode == 3 ? Neuro.clickTicks() : 0;
                   }
+              }
+
+              /** Луч из глаз по отправленному на сервер углу пересекает хитбокс цели в пределах дальности. */
+              private static boolean rayHit(Vec3d eyes, Box box) {
+                  if (box.contains(eyes)) return true;
+                  Vec3d look = Vec3d.fromPolar(sentPitch, sentYaw);
+                  Vec3d end = eyes.add(look.multiply(Config.range + 1.0));
+                  Optional<Vec3d> h = box.raycast(eyes, end);
+                  return h.isPresent() && eyes.distanceTo(h.get()) <= Config.range;
               }
 
               private static void debug(ClientPlayerEntity p, String s) {
@@ -478,24 +621,31 @@ jobs:
                           MathHelper.clamp(v.z, b.minZ, b.maxZ));
               }
 
+              private static boolean valid(ClientPlayerEntity p, Entity e, Vec3d eyes, double range) {
+                  if (!(e instanceof LivingEntity le) || e == p || !le.isAlive() || e.isRemoved()) return false;
+                  if (e instanceof ArmorStandEntity) return false;
+                  boolean ok;
+                  if (e instanceof PlayerEntity pl) ok = Config.players && !pl.isSpectator();
+                  else ok = Config.mobs;
+                  if (!ok) return false;
+                  if (Config.needLos && !p.canSee(e)) return false;
+                  double d = eyes.distanceTo(closest(e.getBoundingBox(), eyes));
+                  if (d > range) return false;
+                  Vec3d c = e.getBoundingBox().getCenter();
+                  float yaw = (float) (MathHelper.atan2(c.z - eyes.z, c.x - eyes.x) * 180 / Math.PI) - 90f;
+                  return Math.abs(MathHelper.wrapDegrees(yaw - p.getYaw())) <= Config.fov / 2f;
+              }
+
               private static LivingEntity pick(MinecraftClient mc, ClientPlayerEntity p) {
                   Vec3d eyes = p.getEyePos();
+                  // липкая цель: держим прежнюю, пока она в радиусе (с запасом), а не прыгаем на ближайшего каждый тик
+                  if (Config.sticky && prevTarget != null && valid(p, prevTarget, eyes, Config.range + 0.3)) return prevTarget;
                   LivingEntity best = null;
                   double bd = Double.MAX_VALUE;
                   for (Entity e : mc.world.getEntities()) {
-                      if (!(e instanceof LivingEntity le) || e == p || !le.isAlive()) continue;
-                      if (e instanceof ArmorStandEntity) continue;
-                      boolean ok;
-                      if (e instanceof PlayerEntity pl) ok = Config.players && !pl.isSpectator();
-                      else ok = Config.mobs;
-                      if (!ok) continue;
-                      if (Config.needLos && !p.canSee(e)) continue;
+                      if (!valid(p, e, eyes, Config.range)) continue;
                       double d = eyes.distanceTo(closest(e.getBoundingBox(), eyes));
-                      if (d > Config.range) continue;
-                      Vec3d c = e.getBoundingBox().getCenter();
-                      float yaw = (float) (MathHelper.atan2(c.z - eyes.z, c.x - eyes.x) * 180 / Math.PI) - 90f;
-                      if (Math.abs(MathHelper.wrapDegrees(yaw - p.getYaw())) > Config.fov / 2f) continue;
-                      if (d < bd) { bd = d; best = le; }
+                      if (d < bd) { bd = d; best = (LivingEntity) e; }
                   }
                   return best;
               }
@@ -707,6 +857,470 @@ jobs:
                   }
                   fake.clear();
                   cleared.clear();
+              }
+          }
+          EOF_FILE
+          mkdir -p src/main/java/example
+          cat > src/main/java/example/Neuro.java <<'EOF_FILE'
+          package example;
+
+          import java.io.IOException;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.List;
+          import java.util.Random;
+          import net.fabricmc.loader.api.FabricLoader;
+
+          /**
+           * «Нейро»-ротация. Это не нейросеть, а модель по твоим записям: пока ты кликаешь по кружкам,
+           * записываются траектории курсора (кривизна, перелёт, профиль скорости), время реакции и задержка клика.
+           * Время движения считается по закону Фиттса (регрессия по твоим же данным). В игре ротация
+           * к цели воспроизводит одну из похожих по сложности записанных траекторий.
+           */
+          public final class Neuro {
+              public static final int N = 24;
+              public static final float MIN_SECONDS = 60f;
+              public static final int MIN_LEGS = 20;
+              private static final Random R = new Random();
+
+              /** Одно движение от клика до клика, нормированное: along 0..1 вдоль прямой, perp - боковое отклонение. */
+              public static final class Leg {
+                  float id, durMs, reactMs, clickMs;
+                  final float[] along = new float[N];
+                  final float[] perp = new float[N];
+              }
+
+              /** Текущее движение прицела к цели. */
+              public static final class Move {
+                  private final Leg leg;
+                  private final int total;
+                  private final float amp;
+                  public final float sy, sp;
+                  private int t;
+
+                  Move(Leg leg, int total, float sy, float sp) {
+                      this.leg = leg; this.total = total; this.sy = sy; this.sp = sp;
+                      this.amp = 0.9f + R.nextFloat() * 0.2f;
+                  }
+
+                  public boolean done() { return t >= total; }
+
+                  /** (ty, tp) - вектор от старта движения до цели в градусах. Возвращает желаемое смещение от старта. */
+                  public float[] step(float ty, float tp) {
+                      t++;
+                      float u = Math.min(1f, t / (float) total);
+                      float f = u * (N - 1);
+                      int i = Math.min(N - 2, (int) f);
+                      float fr = f - i;
+                      float a = leg.along[i] + (leg.along[i + 1] - leg.along[i]) * fr;
+                      float pr = (leg.perp[i] + (leg.perp[i + 1] - leg.perp[i]) * fr) * amp;
+                      return new float[]{a * ty - pr * tp, a * tp + pr * ty};
+                  }
+              }
+
+              private static final List<Leg> legs = new ArrayList<>();
+              private static float fitA = 150f, fitB = 110f, reactMs = 180f, clickMs = 90f;
+
+              public static boolean trained() { return legs.size() >= MIN_LEGS; }
+              public static int count() { return legs.size(); }
+
+              // ---------- игровая часть ----------
+
+              public static Move begin(float errDeg, float widthDeg, float yaw, float pitch) {
+                  final float id = log2(errDeg / Math.max(widthDeg, 2f) + 1f);
+                  List<Leg> sorted = new ArrayList<>(legs);
+                  sorted.sort((a, b) -> Float.compare(Math.abs(a.id - id), Math.abs(b.id - id)));
+                  Leg leg = sorted.get(R.nextInt(Math.min(5, sorted.size())));
+                  float ms = fitA + fitB * id;
+                  ms = 0.5f * ms + 0.5f * leg.durMs;
+                  ms *= 0.9f + R.nextFloat() * 0.2f;
+                  ms /= Math.max(0.2f, Config.neuroSpeed);
+                  int total = Math.max(2, Math.min(30, Math.round(ms / 50f)));
+                  return new Move(leg, total, yaw, pitch);
+              }
+
+              public static int reactionTicks() {
+                  float ms = reactMs * (0.85f + R.nextFloat() * 0.3f) / Math.max(0.2f, Config.neuroSpeed);
+                  return Math.max(1, Math.min(8, Math.round(ms / 50f)));
+              }
+
+              public static int clickTicks() {
+                  float ms = clickMs * (0.7f + R.nextFloat() * 0.6f);
+                  return Math.max(0, Math.min(4, Math.round(ms / 50f)));
+              }
+
+              private static float log2(float v) { return (float) (Math.log(v) / Math.log(2)); }
+
+              // ---------- обучение ----------
+
+              /** samples: {tМс от появления кружка, x, y}; первый сэмпл - позиция прошлого клика, последний - сам клик. */
+              static Leg build(List<double[]> s, double r) {
+                  int n = s.size();
+                  if (n < 8) return null;
+                  double sx = s.get(0)[1], sy = s.get(0)[2];
+                  double ex = s.get(n - 1)[1], ey = s.get(n - 1)[2];
+                  double D = Math.hypot(ex - sx, ey - sy);
+                  if (D < 30) return null;
+
+                  int i0 = -1;
+                  for (int i = 1; i < n; i++) {
+                      if (Math.hypot(s.get(i)[1] - sx, s.get(i)[2] - sy) > 3) { i0 = i - 1; break; }
+                  }
+                  if (i0 < 0) return null;
+                  int i1 = n - 1;
+                  for (int i = n - 1; i > i0; i--) {
+                      if (Math.hypot(s.get(i)[1] - ex, s.get(i)[2] - ey) > 1.5) { i1 = Math.min(n - 1, i + 1); break; }
+                  }
+                  if (i1 - i0 < 4) return null;
+                  double t0 = s.get(i0)[0], t1 = s.get(i1)[0], dur = t1 - t0;
+                  if (dur < 60 || dur > 2500) return null;
+
+                  double ux = (ex - sx) / D, uy = (ey - sy) / D;
+                  Leg leg = new Leg();
+                  int j = i0;
+                  for (int k = 0; k < N; k++) {
+                      double tk = t0 + dur * k / (N - 1);
+                      while (j < i1 - 1 && s.get(j + 1)[0] < tk) j++;
+                      double[] a = s.get(j), b = s.get(j + 1);
+                      double span = b[0] - a[0];
+                      double w = span > 1e-6 ? Math.max(0, Math.min(1, (tk - a[0]) / span)) : 0;
+                      double x = a[1] + (b[1] - a[1]) * w, y = a[2] + (b[2] - a[2]) * w;
+                      double rx = x - sx, ry = y - sy;
+                      leg.along[k] = (float) ((rx * ux + ry * uy) / D);
+                      leg.perp[k] = (float) ((-rx * uy + ry * ux) / D);
+                  }
+                  float al = leg.along[N - 1], pl = leg.perp[N - 1];
+                  if (al < 0.5f) return null;
+                  float maxA = 0, maxP = 0;
+                  for (int k = 0; k < N; k++) {
+                      leg.along[k] /= al;
+                      leg.perp[k] = leg.perp[k] / al - (pl / al) * k / (N - 1);
+                      maxA = Math.max(maxA, leg.along[k]);
+                      maxP = Math.max(maxP, Math.abs(leg.perp[k]));
+                  }
+                  if (maxA > 1.6f || maxP > 0.6f) return null;
+                  leg.id = log2((float) (D / (2 * r) + 1));
+                  leg.durMs = (float) dur;
+                  leg.reactMs = (float) t0;
+                  leg.clickMs = (float) (s.get(n - 1)[0] - t1);
+                  return leg;
+              }
+
+              public static boolean commit(List<Leg> list) {
+                  if (list.size() < MIN_LEGS) return false;
+                  legs.clear();
+                  legs.addAll(list);
+                  double mx = 0, my = 0;
+                  for (Leg l : legs) { mx += l.id; my += l.durMs; }
+                  mx /= legs.size(); my /= legs.size();
+                  double sxx = 0, sxy = 0;
+                  for (Leg l : legs) { sxx += (l.id - mx) * (l.id - mx); sxy += (l.id - mx) * (l.durMs - my); }
+                  double b = sxx > 1e-3 ? sxy / sxx : 110;
+                  double a = my - b * mx;
+                  fitB = (float) Math.max(40, Math.min(300, b));
+                  fitA = (float) Math.max(40, Math.min(300, a));
+                  List<Float> rs = new ArrayList<>(), cs = new ArrayList<>();
+                  for (Leg l : legs) { rs.add(l.reactMs); cs.add(l.clickMs); }
+                  reactMs = Math.max(60f, Math.min(450f, median(rs)));
+                  clickMs = Math.max(20f, Math.min(300f, median(cs)));
+                  save();
+                  return true;
+              }
+
+              private static float median(List<Float> v) {
+                  Collections.sort(v);
+                  return v.get(v.size() / 2);
+              }
+
+              // ---------- файл ----------
+
+              private static Path file() {
+                  return FabricLoader.getInstance().getConfigDir().resolve("auraclient_neuro.txt");
+              }
+
+              public static void save() {
+                  try {
+                      StringBuilder sb = new StringBuilder();
+                      sb.append("v1 ").append(fitA).append(' ').append(fitB).append(' ').append(reactMs).append(' ').append(clickMs).append('\n');
+                      for (Leg l : legs) {
+                          sb.append(l.id).append(' ').append(l.durMs);
+                          for (int k = 0; k < N; k++) sb.append(' ').append(l.along[k]).append(' ').append(l.perp[k]);
+                          sb.append('\n');
+                      }
+                      Files.writeString(file(), sb.toString());
+                  } catch (IOException | RuntimeException e) {
+                      System.err.println("[aura] neuro save failed: " + e);
+                  }
+              }
+
+              public static void load() {
+                  try {
+                      Path f = file();
+                      if (!Files.exists(f)) return;
+                      List<String> lines = Files.readAllLines(f);
+                      String[] h = lines.get(0).trim().split(" ");
+                      if (!h[0].equals("v1")) return;
+                      float a = Float.parseFloat(h[1]), b = Float.parseFloat(h[2]);
+                      float rc = Float.parseFloat(h[3]), cl = Float.parseFloat(h[4]);
+                      List<Leg> out = new ArrayList<>();
+                      for (int i = 1; i < lines.size(); i++) {
+                          String[] p = lines.get(i).trim().split(" ");
+                          if (p.length != 2 + 2 * N) continue;
+                          Leg l = new Leg();
+                          l.id = Float.parseFloat(p[0]);
+                          l.durMs = Float.parseFloat(p[1]);
+                          for (int k = 0; k < N; k++) {
+                              l.along[k] = Float.parseFloat(p[2 + 2 * k]);
+                              l.perp[k] = Float.parseFloat(p[3 + 2 * k]);
+                          }
+                          out.add(l);
+                      }
+                      legs.clear();
+                      legs.addAll(out);
+                      fitA = a; fitB = b; reactMs = rc; clickMs = cl;
+                  } catch (IOException | RuntimeException e) {
+                      legs.clear();
+                      System.err.println("[aura] neuro load failed: " + e);
+                  }
+              }
+
+              public static void reset() {
+                  legs.clear();
+                  try { Files.deleteIfExists(file()); } catch (IOException ignored) { }
+              }
+          }
+          EOF_FILE
+          mkdir -p src/main/java/example
+          cat > src/main/java/example/NeuroTrainScreen.java <<'EOF_FILE'
+          package example;
+
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.Random;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.gui.Click;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.text.Text;
+
+          /** Обучение Neuro: кликай по кружкам минимум минуту, пока идёт запись траекторий курсора. */
+          public class NeuroTrainScreen extends Screen {
+              private final Random rnd = new Random();
+              private final List<double[]> samples = new ArrayList<>();
+              private final List<Neuro.Leg> session = new ArrayList<>();
+              private double cx = -1, cy, cr = 14;
+              private long startNs, spawnNs;
+              private boolean started;
+              private int hits, misses;
+              private double mx, my;
+              private boolean moveSeen;
+              private String note = "";
+
+              public NeuroTrainScreen() { super(Text.literal("Neuro")); }
+
+              @Override
+              protected void init() {
+                  if (cx < 0) spawn(width / 2.0, height / 2.0);
+              }
+
+              private void spawn(double px, double py) {
+                  cr = 9 + rnd.nextDouble() * 11;
+                  double minX = cr + 12, maxX = width - cr - 12, minY = cr + 56, maxY = height - cr - 40;
+                  double nx = px, ny = py;
+                  boolean ok = false;
+                  for (int i = 0; i < 24 && !ok; i++) {
+                      double ang = rnd.nextDouble() * Math.PI * 2;
+                      double d = 40 + Math.pow(rnd.nextDouble(), 1.4) * width * 0.55;
+                      nx = px + Math.cos(ang) * d;
+                      ny = py + Math.sin(ang) * d;
+                      ok = nx >= minX && nx <= maxX && ny >= minY && ny <= maxY;
+                  }
+                  if (!ok) {
+                      nx = minX + rnd.nextDouble() * Math.max(1, maxX - minX);
+                      ny = minY + rnd.nextDouble() * Math.max(1, maxY - minY);
+                  }
+                  cx = nx;
+                  cy = ny;
+                  samples.clear();
+                  samples.add(new double[]{0, px, py});
+                  spawnNs = System.nanoTime();
+              }
+
+              private double elapsed() { return started ? (System.nanoTime() - startNs) / 1e9 : 0; }
+
+              private boolean ready() { return elapsed() >= Neuro.MIN_SECONDS && session.size() >= Neuro.MIN_LEGS; }
+
+              /** Дробные координаты мыши; если сигнатура в этой версии другая, метод просто не вызовется. */
+              public void mouseMoved(double x, double y) {
+                  mx = x;
+                  my = y;
+                  moveSeen = true;
+              }
+
+              @Override
+              public void render(DrawContext c, int mouseX, int mouseY, float delta) {
+                  super.render(c, mouseX, mouseY, delta);
+                  c.fill(0, 0, width, height, 0x66000000);
+
+                  double px = moveSeen ? mx : mouseX, py = moveSeen ? my : mouseY;
+                  if (samples.size() < 6000) samples.add(new double[]{(System.nanoTime() - spawnNs) / 1e6, px, py});
+
+                  double el = elapsed();
+                  centered(c, "Обучение Neuro: кликай по кружкам", 12, 0xFFFFFFFF);
+                  int bw = 200, bx = (width - bw) / 2;
+                  GlassScreen.rr(c, bx, 28, bw, 5, 2, 0x30FFFFFF);
+                  int fw = (int) (bw * Math.min(1.0, el / Neuro.MIN_SECONDS));
+                  if (fw > 3) GlassScreen.rr(c, bx, 28, fw, 5, 2, 0xE6FFFFFF);
+                  if (!started) centered(c, "Кликни по кружку, чтобы начать (минимум 60 сек)", 38, 0xB0FFFFFF);
+                  else centered(c, String.format("%d / 60 с   движений: %d   промахов: %d", (int) el, session.size(), misses), 38, 0xB0FFFFFF);
+                  if (!note.isEmpty()) centered(c, note, 50, 0xFFFFC080);
+
+                  disc(c, cx, cy, cr + 2, 0x55FFFFFF);
+                  disc(c, cx, cy, cr, 0xEEFFFFFF);
+                  disc(c, cx, cy, Math.max(2, cr * 0.3), 0xFF202024);
+
+                  int by = height - 30;
+                  GlassScreen.rr(c, 12, by, 70, 20, 10, 0x30FFFFFF);
+                  centeredIn(c, "Отмена", 12, 70, by + 6, 0xFFFFFFFF);
+                  if (ready()) {
+                      GlassScreen.rr(c, (width - 120) / 2, by, 120, 20, 10, 0xB0FFFFFF);
+                      centeredIn(c, "Готово", (width - 120) / 2, 120, by + 6, 0xFF0A0A0C);
+                  } else if (started) {
+                      centered(c, "Ещё " + Math.max(0, (int) Math.ceil(Neuro.MIN_SECONDS - el)) + " с, можно дольше", by + 6, 0x80FFFFFF);
+                  }
+              }
+
+              @Override
+              public boolean mouseClicked(Click click, boolean doubled) {
+                  if (click.button() != 0) return super.mouseClicked(click, doubled);
+                  double x = click.x(), y = click.y();
+                  int by = height - 30;
+                  if (x >= 12 && x <= 82 && y >= by && y <= by + 20) {
+                      MinecraftClient.getInstance().setScreen(new GlassScreen());
+                      return true;
+                  }
+                  if (ready() && x >= (width - 120) / 2.0 && x <= (width + 120) / 2.0 && y >= by && y <= by + 20) {
+                      if (Neuro.commit(session)) MinecraftClient.getInstance().setScreen(new GlassScreen());
+                      else note = "Мало чистых движений, продолжай кликать";
+                      return true;
+                  }
+                  if (Math.hypot(x - cx, y - cy) <= cr + 1.5) {
+                      long now = System.nanoTime();
+                      if (!started) {
+                          started = true;
+                          startNs = now;
+                      } else {
+                          samples.add(new double[]{(now - spawnNs) / 1e6, x, y});
+                          Neuro.Leg leg = Neuro.build(samples, cr);
+                          if (leg != null) session.add(leg);
+                          hits++;
+                      }
+                      spawn(x, y);
+                  } else {
+                      misses++;
+                  }
+                  return true;
+              }
+
+              private void centered(DrawContext c, String s, int y, int col) {
+                  c.drawText(textRenderer, GlassScreen.styled(s), (width - textRenderer.getWidth(GlassScreen.styled(s))) / 2, y, col, false);
+              }
+
+              private void centeredIn(DrawContext c, String s, int x, int w, int y, int col) {
+                  c.drawText(textRenderer, GlassScreen.styled(s), x + (w - textRenderer.getWidth(GlassScreen.styled(s))) / 2, y, col, false);
+              }
+
+              private static void disc(DrawContext c, double x, double y, double r, int col) {
+                  int ri = (int) Math.ceil(r), xi = (int) Math.round(x), yi = (int) Math.round(y);
+                  for (int dy = -ri; dy <= ri; dy++) {
+                      double w2 = r * r - dy * dy;
+                      if (w2 < 0) continue;
+                      int w = (int) Math.round(Math.sqrt(w2));
+                      c.fill(xi - w, yi + dy, xi + w, yi + dy + 1, col);
+                  }
+              }
+          }
+          EOF_FILE
+          mkdir -p src/main/java/example
+          cat > src/main/java/example/Visuals.java <<'EOF_FILE'
+          package example;
+
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.entity.Entity;
+          import net.minecraft.particle.DustParticleEffect;
+          import net.minecraft.particle.ParticleTypes;
+
+          /** Визуалы на частицах: китайская шляпа, кольцо под целью, искры при ударе. */
+          public class Visuals {
+              private static long t;
+
+              public static void tick(MinecraftClient mc) {
+                  if (mc.world == null || mc.player == null) return;
+                  t++;
+                  if (Config.chinaHatSelf && !mc.options.getPerspective().isFirstPerson()) hat(mc, mc.player, 0f);
+                  Entity tg = KillAura.currentTarget();
+                  if (tg != null) {
+                      if (Config.chinaHatTarget) hat(mc, tg, 0.5f);
+                      if (Config.targetRing) ring(mc, tg);
+                  }
+              }
+
+              /** Конус над головой: большое кольцо у основания, малое посередине, точка на вершине. */
+              private static void hat(MinecraftClient mc, Entity e, float shift) {
+                  double top = e.getY() + e.getHeight() + 0.02;
+                  double rot = t * 0.15;
+                  float hue = (t % 90) / 90f + shift;
+                  for (int j = 0; j < 4; j++) {
+                      double a = rot + j * Math.PI / 2;
+                      dust(mc, e.getX() + Math.cos(a) * 0.55, top + 0.03, e.getZ() + Math.sin(a) * 0.55, rainbow(hue + j * 0.02f));
+                  }
+                  for (int j = 0; j < 2; j++) {
+                      double a = -rot * 1.3 + j * Math.PI;
+                      dust(mc, e.getX() + Math.cos(a) * 0.28, top + 0.24, e.getZ() + Math.sin(a) * 0.28, rainbow(hue + 0.1f));
+                  }
+                  dust(mc, e.getX(), top + 0.46, e.getZ(), rainbow(hue + 0.2f));
+              }
+
+              private static void ring(MinecraftClient mc, Entity e) {
+                  double rad = 0.75 + 0.12 * Math.sin(t * 0.2);
+                  float hue = (t % 120) / 120f;
+                  for (int j = 0; j < 3; j++) {
+                      double a = t * 0.22 + j * Math.PI * 2 / 3;
+                      dust(mc, e.getX() + Math.cos(a) * rad, e.getY() + 0.06, e.getZ() + Math.sin(a) * rad, rainbow(hue + j * 0.05f));
+                  }
+              }
+
+              public static void hit(MinecraftClient mc, Entity e) {
+                  if (!Config.hitFx || mc.world == null || e == null) return;
+                  for (int i = 0; i < 6; i++) {
+                      mc.world.addParticleClient(ParticleTypes.ENCHANTED_HIT,
+                              e.getX() + (Math.random() - 0.5) * 0.5, e.getY() + e.getHeight() * (0.4 + Math.random() * 0.4), e.getZ() + (Math.random() - 0.5) * 0.5,
+                              (Math.random() - 0.5) * 0.2, 0.1, (Math.random() - 0.5) * 0.2);
+                  }
+              }
+
+              private static void dust(MinecraftClient mc, double x, double y, double z, int rgb) {
+                  mc.world.addParticleClient(new DustParticleEffect(rgb, 0.8f), x, y, z, 0, 0, 0);
+              }
+
+              private static int rainbow(float h) {
+                  h = h - (float) Math.floor(h);
+                  float s = 0.55f, v = 1f;
+                  int i = (int) (h * 6);
+                  float f = h * 6 - i;
+                  float p = v * (1 - s), q = v * (1 - f * s), tt = v * (1 - (1 - f) * s);
+                  float r, g, b;
+                  switch (i % 6) {
+                      case 0: r = v; g = tt; b = p; break;
+                      case 1: r = q; g = v; b = p; break;
+                      case 2: r = p; g = v; b = tt; break;
+                      case 3: r = p; g = q; b = v; break;
+                      case 4: r = tt; g = p; b = v; break;
+                      default: r = v; g = p; b = q; break;
+                  }
+                  return ((int) (r * 255) << 16) | ((int) (g * 255) << 8) | (int) (b * 255);
               }
           }
           EOF_FILE
