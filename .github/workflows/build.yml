@@ -55,19 +55,31 @@ jobs:
           cat > src/main/resources/assets/aura/lang/en_us.json <<'EOF_FILE'
           { "key.aura.toggle": "Toggle KillAura", "key.aura.gui": "Open GUI", "key.category.aura.main": "AuraClient" }
           EOF_FILE
+          mkdir -p src/main/resources/assets/aura/font
+          cat > src/main/resources/assets/aura/font/ui.json <<'EOF_FILE'
+          { "providers": [ { "type": "ttf", "file": "aura:poppins.ttf", "size": 11.0, "oversample": 4.0, "shift": [0.0, 0.0] } ] }
+          EOF_FILE
           mkdir -p src/main/java/example
           cat > src/main/java/example/Config.java <<'EOF_FILE'
           package example;
 
           public class Config {
               public static boolean enabled = false;
-              public static float range = 3.0f;        // дистанция атаки
-              public static float missChance = 0.12f;  // шанс промаха (взмах без удара)
-              public static float rotSpeed = 0.35f;    // 0.05..1, доля угла за тик
-              public static float fov = 120f;          // целимся только в этом секторе
-              public static boolean needLos = true;    // не бить сквозь стены
+              public static int mode = 1;              // 0 Smooth, 1 FunTime, 2 SpookyTime
+              public static final String[] MODES = {"Smooth", "FunTime", "SpookyTime"};
+              public static float range = 3.0f;
+              public static float missChance = 0.10f;
+              public static float rotSpeed = 0.40f;
+              public static float fov = 180f;
+              public static boolean needLos = true;
               public static boolean players = true;
-              public static boolean mobs = false;
+              public static boolean mobs = true;
+              public static boolean debug = true;      // строка состояния над хотбаром
+
+              public static boolean killFx = true;
+              public static boolean snowWorld = false;
+              public static boolean snowfall = false;
+              public static boolean footprints = true;
           }
           EOF_FILE
           mkdir -p src/main/java/example
@@ -79,6 +91,7 @@ jobs:
           import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
           import net.minecraft.client.option.KeyBinding;
           import net.minecraft.client.util.InputUtil;
+          import net.minecraft.text.Text;
           import net.minecraft.util.Identifier;
           import org.lwjgl.glfw.GLFW;
 
@@ -90,60 +103,264 @@ jobs:
                           "key.aura.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_R, cat));
                   KeyBinding gui = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                           "key.aura.gui", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, cat));
+
+                  // начало тика: поворот, чтобы пакет движения ушёл уже с новым углом
+                  ClientTickEvents.START_CLIENT_TICK.register(mc -> {
+                      while (toggle.wasPressed()) {
+                          Config.enabled = !Config.enabled;
+                          if (mc.player != null)
+                              mc.player.sendMessage(Text.literal("KillAura " + (Config.enabled ? "ON" : "OFF")), true);
+                      }
+                      while (gui.wasPressed()) mc.setScreen(new GlassScreen());
+                      KillAura.rotate(mc);
+                  });
+                  // конец тика: удар после отправки поворота
                   ClientTickEvents.END_CLIENT_TICK.register(mc -> {
-                      while (toggle.wasPressed()) Config.enabled = !Config.enabled;
-                      while (gui.wasPressed()) mc.setScreen(new AuraScreen());
-                      KillAura.tick(mc);
+                      KillAura.attack(mc);
+                      KillFx.tick(mc);
+                      SnowFx.tick(mc);
                   });
               }
           }
           EOF_FILE
           mkdir -p src/main/java/example
-          cat > src/main/java/example/AuraScreen.java <<'EOF_FILE'
+          cat > src/main/java/example/GlassScreen.java <<'EOF_FILE'
           package example;
 
+          import java.util.ArrayList;
+          import java.util.List;
           import java.util.function.Consumer;
           import java.util.function.Supplier;
+          import net.minecraft.client.gui.Click;
+          import net.minecraft.client.gui.DrawContext;
           import net.minecraft.client.gui.screen.Screen;
-          import net.minecraft.client.gui.widget.ButtonWidget;
-          import net.minecraft.client.gui.widget.SliderWidget;
+          import net.minecraft.text.Style;
+          import net.minecraft.text.StyleSpriteSource;
           import net.minecraft.text.Text;
+          import net.minecraft.util.Identifier;
+          import net.minecraft.util.math.MathHelper;
 
-          public class AuraScreen extends Screen {
-              public AuraScreen() { super(Text.literal("AuraClient")); }
+          /** Чёрное стеклянное меню: размытие мира за окном + полупрозрачная панель, блик, рамка. */
+          public class GlassScreen extends Screen {
+              private static final Style FONT = Style.EMPTY.withFont(new StyleSpriteSource.Font(Identifier.of("aura", "ui")));
+              private static final int PW = 340, ROW_H = 26, HEAD = 56, R = 14;
+              private static final int SL_W = 110;
+
+              private static class Row {
+                  final String name; final boolean slider; final float min, max;
+                  final Supplier<Float> get; final Consumer<Float> set; float anim;
+                  Supplier<String> label; Runnable click;
+                  Row(String n, boolean s, float mi, float ma, Supplier<Float> g, Consumer<Float> st) {
+                      name = n; slider = s; min = mi; max = ma; get = g; set = st; anim = s ? 0 : g.get();
+                  }
+              }
+
+              private final List<List<Row>> tabs = new ArrayList<>();
+              private static final String[] TAB_NAMES = {"Combat", "Visuals"};
+              private int tab = 0;
+              private Row dragging;
+              private List<Row> rows() { return tabs.get(tab); }
+
+              public GlassScreen() {
+                  super(Text.literal("Aura"));
+                  List<Row> combat = new ArrayList<>();
+                  combat.add(tog("KillAura", () -> Config.enabled, v -> Config.enabled = v));
+                  combat.add(cyc("Rotation mode", () -> Config.MODES[Config.mode], () -> Config.mode = (Config.mode + 1) % Config.MODES.length));
+                  combat.add(sl("Range", 2f, 6f, () -> Config.range, v -> Config.range = v));
+                  combat.add(sl("Miss chance", 0f, 0.5f, () -> Config.missChance, v -> Config.missChance = v));
+                  combat.add(sl("Rotation speed", 0.05f, 1f, () -> Config.rotSpeed, v -> Config.rotSpeed = v));
+                  combat.add(sl("FOV", 30f, 360f, () -> Config.fov, v -> Config.fov = v));
+                  combat.add(tog("Line of sight", () -> Config.needLos, v -> Config.needLos = v));
+                  combat.add(tog("Players", () -> Config.players, v -> Config.players = v));
+                  combat.add(tog("Mobs", () -> Config.mobs, v -> Config.mobs = v));
+                  combat.add(tog("Debug line", () -> Config.debug, v -> Config.debug = v));
+                  List<Row> vis = new ArrayList<>();
+                  vis.add(tog("Kill effect (Shahed)", () -> Config.killFx, v -> Config.killFx = v));
+                  vis.add(tog("Snow world", () -> Config.snowWorld, v -> Config.snowWorld = v));
+                  vis.add(tog("Snowfall", () -> Config.snowfall, v -> Config.snowfall = v));
+                  vis.add(tog("Footprints", () -> Config.footprints, v -> Config.footprints = v));
+                  tabs.add(combat);
+                  tabs.add(vis);
+              }
+
+              private static Row cyc(String n, Supplier<String> label, Runnable click) {
+                  Row r = new Row(n, false, 0, 1, () -> 0f, v -> {});
+                  r.label = label; r.click = click;
+                  return r;
+              }
+
+              private static Row tog(String n, Supplier<Boolean> g, Consumer<Boolean> s) {
+                  return new Row(n, false, 0, 1, () -> g.get() ? 1f : 0f, v -> s.accept(v > 0.5f));
+              }
+
+              private static Row sl(String n, float mi, float ma, Supplier<Float> g, Consumer<Float> s) {
+                  return new Row(n, true, mi, ma, g, s);
+              }
+
+              private int ph() { return HEAD + 10 * ROW_H + 14; }
+              private int px() { return (width - PW) / 2; }
+              private int py() { return (height - ph()) / 2; }
 
               @Override
-              protected void init() {
-                  int x = width / 2 - 100, y = height / 2 - 100;
-                  addDrawableChild(toggle(x, y, "KillAura", () -> Config.enabled, v -> Config.enabled = v));
-                  addDrawableChild(new Sl(x, y + 24, "Range", 2f, 6f, Config.range, v -> Config.range = v));
-                  addDrawableChild(new Sl(x, y + 48, "Miss chance", 0f, 0.5f, Config.missChance, v -> Config.missChance = v));
-                  addDrawableChild(new Sl(x, y + 72, "Rotation speed", 0.05f, 1f, Config.rotSpeed, v -> Config.rotSpeed = v));
-                  addDrawableChild(new Sl(x, y + 96, "FOV", 30f, 360f, Config.fov, v -> Config.fov = v));
-                  addDrawableChild(toggle(x, y + 120, "Line of sight", () -> Config.needLos, v -> Config.needLos = v));
-                  addDrawableChild(toggle(x, y + 144, "Players", () -> Config.players, v -> Config.players = v));
-                  addDrawableChild(toggle(x, y + 168, "Mobs", () -> Config.mobs, v -> Config.mobs = v));
-              }
+              public void render(DrawContext c, int mx, int my, float dt) {
+                  super.render(c, mx, my, dt); // ванильное размытие заднего плана
+                  int x = px(), y = py(), h = ph();
 
-              private ButtonWidget toggle(int x, int y, String name, Supplier<Boolean> get, Consumer<Boolean> set) {
-                  return ButtonWidget.builder(label(name, get.get()), b -> {
-                      set.accept(!get.get());
-                      b.setMessage(label(name, get.get()));
-                  }).dimensions(x, y, 200, 20).build();
-              }
+                  // стекло
+                  rr(c, x, y, PW, h, R, 0xB8050507);
+                  glow(c, x, y, PW, h, R);
+                  shimmer(c, x, y, PW, h);
+                  ring(c, x, y, PW, h, R, 0x55FFFFFF);
+                  ring(c, x + 1, y + 1, PW - 2, h - 2, R - 1, 0x12FFFFFF);
 
-              private static Text label(String n, boolean v) { return Text.literal(n + ": " + (v ? "ON" : "OFF")); }
-
-              private static class Sl extends SliderWidget {
-                  final String name; final float min, max; final Consumer<Float> set;
-                  Sl(int x, int y, String name, float min, float max, float cur, Consumer<Float> set) {
-                      super(x, y, 200, 20, Text.empty(), (cur - min) / (max - min));
-                      this.name = name; this.min = min; this.max = max; this.set = set;
-                      updateMessage();
+                  // заголовок
+                  text(c, "AURA", x + 18, y + 16, 0xFFFFFFFF);
+                  text(c, "client", x + 18, y + 30, 0x80FFFFFF);
+                  for (int i = 0; i < TAB_NAMES.length; i++) {
+                      int tx = x + PW - 18 - 124 + i * 64;
+                      rr(c, tx, y + 14, 60, 20, 10, i == tab ? 0x48FFFFFF : 0x14FFFFFF);
+                      int tw = textRenderer.getWidth(Text.literal(TAB_NAMES[i]).setStyle(FONT));
+                      text(c, TAB_NAMES[i], tx + (60 - tw) / 2, y + 20, i == tab ? 0xFFFFFFFF : 0x90FFFFFF);
                   }
-                  float val() { return min + (float) value * (max - min); }
-                  @Override protected void updateMessage() { setMessage(Text.literal(name + ": " + String.format("%.2f", val()))); }
-                  @Override protected void applyValue() { set.accept(val()); }
+                  c.fill(x + 14, y + HEAD - 4, x + PW - 14, y + HEAD - 3, 0x1CFFFFFF);
+
+                  List<Row> rows = rows();
+                  for (int i = 0; i < rows.size(); i++) {
+                      Row r = rows.get(i);
+                      int ry = y + HEAD + i * ROW_H;
+                      text(c, r.name, x + 18, ry + 8, 0xE6FFFFFF);
+                      int cx = x + PW - 18 - SL_W;
+                      if (r.slider) {
+                          float v = r.get.get();
+                          float frac = (v - r.min) / (r.max - r.min);
+                          text(c, String.format("%.2f", v), x + 168, ry + 8, 0x80FFFFFF);
+                          rr(c, cx, ry + 10, SL_W, 4, 2, 0x30FFFFFF);
+                          int fw = Math.max(4, (int) (SL_W * frac));
+                          rr(c, cx, ry + 10, fw, 4, 2, 0xE6FFFFFF);
+                          rr(c, cx + fw - 4, ry + 7, 8, 10, 4, 0xFFFFFFFF);
+                      } else if (r.label != null) {
+                          String s = r.label.get();
+                          int sw = textRenderer.getWidth(Text.literal(s).setStyle(FONT));
+                          rr(c, x + PW - 18 - sw - 16, ry + 3, sw + 16, 18, 9, 0x30FFFFFF);
+                          text(c, s, x + PW - 18 - sw - 8, ry + 8, 0xFFFFFFFF);
+                      } else {
+                          float target = r.get.get();
+                          r.anim += (target - r.anim) * 0.3f;
+                          int sx = x + PW - 18 - 30;
+                          int bg = (int) (0x30 + 0xB0 * r.anim);
+                          rr(c, sx, ry + 5, 30, 14, 7, (bg << 24) | 0xFFFFFF);
+                          int kx = sx + 2 + (int) (16 * r.anim);
+                          rr(c, kx, ry + 7, 10, 10, 5, r.anim > 0.5f ? 0xFF0A0A0C : 0xFFFFFFFF);
+                      }
+                  }
+              }
+
+              @Override
+              public boolean mouseClicked(Click click, boolean doubled) {
+                  if (click.button() == 0) {
+                      int x = px(), y = py();
+                      for (int i = 0; i < TAB_NAMES.length; i++) {
+                          int tx = x + PW - 18 - 124 + i * 64;
+                          if (click.x() >= tx && click.x() <= tx + 60 && click.y() >= y + 14 && click.y() <= y + 34) { tab = i; return true; }
+                      }
+                      List<Row> rows = rows();
+                      for (int i = 0; i < rows.size(); i++) {
+                          Row r = rows.get(i);
+                          int ry = y + HEAD + i * ROW_H;
+                          if (click.x() >= x + 8 && click.x() <= x + PW - 8 && click.y() >= ry && click.y() < ry + ROW_H) {
+                              if (r.slider) { dragging = r; setFromMouse(r, click.x()); }
+                              else if (r.click != null) r.click.run();
+                              else r.set.accept(r.get.get() < 0.5f ? 1f : 0f);
+                              return true;
+                          }
+                      }
+                  }
+                  return super.mouseClicked(click, doubled);
+              }
+
+              @Override
+              public boolean mouseDragged(Click click, double ox, double oy) {
+                  if (dragging != null) { setFromMouse(dragging, click.x()); return true; }
+                  return super.mouseDragged(click, ox, oy);
+              }
+
+              @Override
+              public boolean mouseReleased(Click click) {
+                  dragging = null;
+                  return super.mouseReleased(click);
+              }
+
+              private void setFromMouse(Row r, double mx) {
+                  int cx = px() + PW - 18 - SL_W;
+                  float frac = MathHelper.clamp((float) ((mx - cx) / SL_W), 0f, 1f);
+                  r.set.accept(r.min + frac * (r.max - r.min));
+              }
+
+              @Override
+              public boolean shouldPause() { return false; }
+
+              // ---------- рисование ----------
+
+              private void text(DrawContext c, String s, int x, int y, int col) {
+                  c.drawText(textRenderer, Text.literal(s).setStyle(FONT), x, y, col, false);
+              }
+
+              private static int inset(int r, int dy) {
+                  if (dy >= r) return 0;
+                  double t = r - dy - 0.5;
+                  return (int) Math.round(r - Math.sqrt(Math.max(0, r * r - t * t)));
+              }
+
+              private static void rr(DrawContext c, int x, int y, int w, int h, int r, int col) {
+                  r = Math.min(r, Math.min(w, h) / 2);
+                  for (int i = 0; i < r; i++) {
+                      int in = inset(r, i);
+                      c.fill(x + in, y + i, x + w - in, y + i + 1, col);
+                      c.fill(x + in, y + h - 1 - i, x + w - in, y + h - i, col);
+                  }
+                  c.fill(x, y + r, x + w, y + h - r, col);
+              }
+
+              private static void ring(DrawContext c, int x, int y, int w, int h, int r, int col) {
+                  r = Math.min(r, Math.min(w, h) / 2);
+                  for (int i = 0; i < r; i++) {
+                      int in = inset(r, i);
+                      if (i == 0) {
+                          c.fill(x + in, y, x + w - in, y + 1, col);
+                          c.fill(x + in, y + h - 1, x + w - in, y + h, col);
+                      } else {
+                          int prev = Math.max(in + 1, inset(r, i - 1));
+                          c.fill(x + in, y + i, x + prev, y + i + 1, col);
+                          c.fill(x + w - prev, y + i, x + w - in, y + i + 1, col);
+                          c.fill(x + in, y + h - 1 - i, x + prev, y + h - i, col);
+                          c.fill(x + w - prev, y + h - 1 - i, x + w - in, y + h - i, col);
+                      }
+                  }
+                  c.fill(x, y + r, x + 1, y + h - r, col);
+                  c.fill(x + w - 1, y + r, x + w, y + h - r, col);
+              }
+
+              /** Верхний «жидкий» блик: белый градиент, затухающий вниз. */
+              private static void glow(DrawContext c, int x, int y, int w, int h, int r) {
+                  int gh = 54;
+                  for (int i = 0; i < gh; i++) {
+                      float t = 1f - i / (float) gh;
+                      int a = (int) (34 * t * t);
+                      if (a <= 0) continue;
+                      int in = inset(r, i);
+                      c.fill(x + in + 1, y + i + 1, x + w - in - 1, y + i + 2, (a << 24) | 0xFFFFFF);
+                  }
+              }
+
+              /** Медленная световая полоса, скользящая по стеклу. */
+              private static void shimmer(DrawContext c, int x, int y, int w, int h) {
+                  float p = (System.currentTimeMillis() % 5000L) / 5000f;
+                  int bx = x - 60 + (int) ((w + 120) * p);
+                  c.enableScissor(x + 3, y + 3, x + w - 3, y + h - 3);
+                  c.fill(bx, y, bx + 8, y + h, 0x05FFFFFF);
+                  c.fill(bx + 8, y, bx + 22, y + h, 0x0AFFFFFF);
+                  c.fill(bx + 22, y, bx + 30, y + h, 0x05FFFFFF);
+                  c.disableScissor();
               }
           }
           EOF_FILE
@@ -156,9 +373,9 @@ jobs:
           import net.minecraft.client.network.ClientPlayerEntity;
           import net.minecraft.entity.Entity;
           import net.minecraft.entity.LivingEntity;
-          import net.minecraft.entity.mob.Monster;
+          import net.minecraft.entity.decoration.ArmorStandEntity;
           import net.minecraft.entity.player.PlayerEntity;
-          import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
+          import net.minecraft.text.Text;
           import net.minecraft.util.Hand;
           import net.minecraft.util.math.Box;
           import net.minecraft.util.math.MathHelper;
@@ -166,30 +383,50 @@ jobs:
 
           public class KillAura {
               private static final Random R = new Random();
+
+              // профили ротации: Smooth, FunTime, SpookyTime. Это настройки поведения, а не проверенный обход
+              private static final float[] SPEED = {1.00f, 1.15f, 0.80f};  // множитель скорости поворота
+              private static final float[] NOISE = {0.10f, 0.35f, 0.60f};  // дрожание прицела, градусы
+              private static final float[] CD_MIN = {0.95f, 0.93f, 0.96f}; // минимальный заряд удара
+              private static final int[] SKIP_MAX = {2, 1, 3};             // случайная пауза после удара, тики
+              private static final float[] MISS_MIN = {0.00f, 0.05f, 0.07f};
+
               private static float cdNeed = 0.95f;
               private static int skip = 0;
+              private static LivingEntity target;
+              private static boolean aimed;
 
-              public static void tick(MinecraftClient mc) {
+              static LivingEntity lastHit;   // для эффекта килла
+              static long lastHitTime;
+
+              public static void rotate(MinecraftClient mc) {
+                  target = null;
+                  aimed = false;
                   ClientPlayerEntity p = mc.player;
                   if (!Config.enabled || p == null || mc.world == null || mc.interactionManager == null) return;
                   if (mc.currentScreen != null || !p.isAlive()) return;
 
                   LivingEntity t = pick(mc, p);
                   if (t == null) return;
+                  target = t;
+                  int m = Config.mode;
 
                   Vec3d eyes = p.getEyePos();
                   Vec3d box = closest(t.getBoundingBox(), eyes);
-                  // слегка гуляющая точка прицела внутри тела, не идеально в центр
-                  Vec3d aim = new Vec3d(box.x + (R.nextDouble() - .5) * .15, box.y + (R.nextDouble() - .5) * .2, box.z + (R.nextDouble() - .5) * .15);
+                  Vec3d aim = new Vec3d(box.x + (R.nextDouble() - .5) * .12, box.y + (R.nextDouble() - .5) * .16, box.z + (R.nextDouble() - .5) * .12);
                   double dx = aim.x - eyes.x, dy = aim.y - eyes.y, dz = aim.z - eyes.z;
                   float wy = (float) (MathHelper.atan2(dz, dx) * 180 / Math.PI) - 90f;
                   float wp = (float) -(MathHelper.atan2(dy, Math.hypot(dx, dz)) * 180 / Math.PI);
 
-                  float k = Config.rotSpeed * (0.75f + R.nextFloat() * 0.5f);
-                  float dyaw = MathHelper.wrapDegrees(wy - p.getYaw()) * k;
-                  float dpit = (wp - p.getPitch()) * k;
+                  float ey = MathHelper.wrapDegrees(wy - p.getYaw());
+                  float ep = wp - p.getPitch();
+                  float diff = (float) Math.hypot(ey, ep);
+                  float ease = 0.45f + Math.min(1f, diff / 40f) * 0.75f; // быстрее вдали, плавнее вблизи
+                  float k = Math.min(1f, Config.rotSpeed * SPEED[m] * ease * (0.85f + R.nextFloat() * 0.3f));
 
-                  // привязка к шагу мыши (GCD)
+                  float dyaw = ey * k + (float) R.nextGaussian() * NOISE[m];
+                  float dpit = ep * k + (float) R.nextGaussian() * NOISE[m] * 0.6f;
+
                   double f = mc.options.getMouseSensitivity().getValue() * 0.6 + 0.2;
                   float gcd = (float) (f * f * f * 8.0) * 0.15f;
                   dyaw = Math.round(dyaw / gcd) * gcd;
@@ -199,17 +436,40 @@ jobs:
                   float pitch = MathHelper.clamp(p.getPitch() + dpit, -90f, 90f);
                   p.setYaw(yaw);
                   p.setPitch(pitch);
-                  p.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(yaw, pitch, p.isOnGround(), p.horizontalCollision));
 
-                  if (skip > 0) { skip--; return; }
-                  boolean aimed = Math.abs(MathHelper.wrapDegrees(wy - yaw)) < 10f && Math.abs(wp - pitch) < 12f;
-                  double dist = eyes.distanceTo(closest(t.getBoundingBox(), eyes));
-                  if (aimed && dist <= Config.range && p.getAttackCooldownProgress(0.5f) >= cdNeed) {
-                      if (R.nextFloat() >= Config.missChance) mc.interactionManager.attackEntity(p, t);
-                      p.swingHand(Hand.MAIN_HAND);
-                      cdNeed = 0.9f + R.nextFloat() * 0.1f; // случайный порог заряда
-                      skip = R.nextInt(3);                   // случайная пауза до 2 тиков
+                  aimed = Math.abs(MathHelper.wrapDegrees(wy - yaw)) < 20f && Math.abs(wp - pitch) < 25f;
+              }
+
+              public static void attack(MinecraftClient mc) {
+                  ClientPlayerEntity p = mc.player;
+                  if (p == null || !Config.enabled) return;
+                  if (target == null) {
+                      debug(p, "no target  range=" + Config.range + " players=" + Config.players + " mobs=" + Config.mobs);
+                      return;
                   }
+                  Vec3d eyes = p.getEyePos();
+                  double dist = eyes.distanceTo(closest(target.getBoundingBox(), eyes));
+                  float cd = p.getAttackCooldownProgress(0.5f);
+                  debug(p, target.getName().getString() + "  d=" + String.format("%.2f", dist)
+                          + "  aim=" + (aimed ? "Y" : "N") + "  cd=" + String.format("%.2f", cd) + "  " + Config.MODES[Config.mode]);
+
+                  if (mc.interactionManager == null || !aimed || !target.isAlive()) return;
+                  if (skip > 0) { skip--; return; }
+                  if (dist <= Config.range && cd >= cdNeed) {
+                      float miss = Math.max(Config.missChance, MISS_MIN[Config.mode]);
+                      if (R.nextFloat() >= miss) {
+                          mc.interactionManager.attackEntity(p, target);
+                          lastHit = target;
+                          lastHitTime = mc.world.getTime();
+                      }
+                      p.swingHand(Hand.MAIN_HAND);
+                      cdNeed = CD_MIN[Config.mode] + R.nextFloat() * (1f - CD_MIN[Config.mode]);
+                      skip = R.nextInt(SKIP_MAX[Config.mode] + 1);
+                  }
+              }
+
+              private static void debug(ClientPlayerEntity p, String s) {
+                  if (Config.debug) p.sendMessage(Text.literal(s), true);
               }
 
               private static Vec3d closest(Box b, Vec3d v) {
@@ -224,8 +484,10 @@ jobs:
                   double bd = Double.MAX_VALUE;
                   for (Entity e : mc.world.getEntities()) {
                       if (!(e instanceof LivingEntity le) || e == p || !le.isAlive()) continue;
-                      boolean ok = (Config.players && e instanceof PlayerEntity pl && !pl.isSpectator())
-                              || (Config.mobs && e instanceof Monster);
+                      if (e instanceof ArmorStandEntity) continue;
+                      boolean ok;
+                      if (e instanceof PlayerEntity pl) ok = Config.players && !pl.isSpectator();
+                      else ok = Config.mobs;
                       if (!ok) continue;
                       if (Config.needLos && !p.canSee(e)) continue;
                       double d = eyes.distanceTo(closest(e.getBoundingBox(), eyes));
@@ -239,6 +501,217 @@ jobs:
               }
           }
           EOF_FILE
+          mkdir -p src/main/java/example
+          cat > src/main/java/example/KillFx.java <<'EOF_FILE'
+          package example;
+
+          import java.util.ArrayList;
+          import java.util.Iterator;
+          import java.util.List;
+          import java.util.Random;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.entity.LivingEntity;
+          import net.minecraft.particle.ParticleEffect;
+          import net.minecraft.particle.ParticleTypes;
+          import net.minecraft.sound.SoundCategory;
+          import net.minecraft.sound.SoundEvents;
+          import net.minecraft.util.math.Vec3d;
+
+          /** Эффект килла: «Шахед» влетает сверху и взрывается на месте смерти цели (частицы, без моделей). */
+          public class KillFx {
+              private static final Random R = new Random();
+              private static final int FLIGHT = 16;
+
+              private static class Fx { Vec3d start, hit; int age; }
+              private static final List<Fx> list = new ArrayList<>();
+
+              public static void tick(MinecraftClient mc) {
+                  if (mc.world == null || mc.player == null) { list.clear(); return; }
+
+                  LivingEntity e = KillAura.lastHit;
+                  if (e != null) {
+                      if (mc.world.getTime() - KillAura.lastHitTime > 60) KillAura.lastHit = null;
+                      else if (!e.isAlive() || e.isRemoved() || e.getHealth() <= 0f) {
+                          KillAura.lastHit = null;
+                          if (Config.killFx) spawn(new Vec3d(e.getX(), e.getY() + e.getHeight() / 2.0, e.getZ()));
+                      }
+                  }
+
+                  Iterator<Fx> it = list.iterator();
+                  while (it.hasNext()) {
+                      Fx f = it.next();
+                      f.age++;
+                      double t = Math.min(1.0, f.age / (double) FLIGHT);
+                      Vec3d pos = f.start.lerp(f.hit, t);
+                      drawDrone(mc, pos, f.hit.subtract(f.start).normalize());
+                      if (f.age >= FLIGHT) { explode(mc, f.hit); it.remove(); }
+                  }
+              }
+
+              private static void spawn(Vec3d hit) {
+                  double a = R.nextDouble() * Math.PI * 2;
+                  Fx f = new Fx();
+                  f.hit = hit;
+                  f.start = hit.add(Math.cos(a) * 34, 26, Math.sin(a) * 34);
+                  list.add(f);
+              }
+
+              private static void p(MinecraftClient mc, ParticleEffect type, Vec3d v, double vx, double vy, double vz) {
+                  mc.world.addParticleClient(type, v.x, v.y, v.z, vx, vy, vz);
+              }
+
+              /** Силуэт дельта-крыла: фюзеляж, два крыла, пламя двигателя. */
+              private static void drawDrone(MinecraftClient mc, Vec3d pos, Vec3d d) {
+                  Vec3d r = new Vec3d(-d.z, 0, d.x).normalize();
+                  for (double t = 0; t <= 1.6; t += 0.4) p(mc, ParticleTypes.END_ROD, pos.subtract(d.multiply(t)), 0, 0, 0);
+                  for (int s = -1; s <= 1; s += 2) {
+                      Vec3d a = pos.subtract(d.multiply(0.4));
+                      Vec3d b = pos.subtract(d.multiply(1.5)).add(r.multiply(1.2 * s));
+                      for (int i = 1; i <= 4; i++) p(mc, ParticleTypes.END_ROD, a.lerp(b, i / 4.0), 0, 0, 0);
+                  }
+                  Vec3d tail = pos.subtract(d.multiply(1.8));
+                  p(mc, ParticleTypes.FLAME, tail, -d.x * 0.1, -d.y * 0.1, -d.z * 0.1);
+                  p(mc, ParticleTypes.SMOKE, tail, 0, 0.02, 0);
+              }
+
+              private static void explode(MinecraftClient mc, Vec3d c) {
+                  p(mc, ParticleTypes.EXPLOSION_EMITTER, c, 0, 0, 0);
+                  for (int i = 0; i < 50; i++)
+                      p(mc, ParticleTypes.FLAME, c, R.nextGaussian() * 0.25, R.nextDouble() * 0.3, R.nextGaussian() * 0.25);
+                  for (int i = 0; i < 30; i++)
+                      p(mc, ParticleTypes.LARGE_SMOKE, c, R.nextGaussian() * 0.15, R.nextDouble() * 0.25, R.nextGaussian() * 0.15);
+                  mc.world.playSound(mc.player, c.x, c.y, c.z, SoundEvents.ENTITY_GENERIC_EXPLODE, SoundCategory.MASTER, 4.0f, 0.85f);
+              }
+          }
+          EOF_FILE
+          mkdir -p src/main/java/example
+          cat > src/main/java/example/SnowFx.java <<'EOF_FILE'
+          package example;
+
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.Iterator;
+          import java.util.Map;
+          import java.util.Random;
+          import java.util.Set;
+          import net.minecraft.block.Block;
+          import net.minecraft.block.BlockState;
+          import net.minecraft.block.Blocks;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.network.ClientPlayerEntity;
+          import net.minecraft.client.world.ClientWorld;
+          import net.minecraft.particle.ParticleTypes;
+          import net.minecraft.util.math.BlockPos;
+          import net.minecraft.util.math.Direction;
+          import net.minecraft.util.math.Vec3d;
+          import net.minecraft.world.Heightmap;
+
+          /** Снег только на клиенте: слои снега на поверхности вокруг игрока, следы, снегопад. */
+          public class SnowFx {
+              private static final Random R = new Random();
+              private static final int RADIUS = 14;
+              private static final int PER_TICK = 140;        // колонок за тик
+              private static final int FOOT_FADE = 20 * 40;   // следы зарастают через 40 с
+
+              private static final Set<Long> fake = new HashSet<>();
+              private static final Map<Long, Long> cleared = new HashMap<>();
+              private static int cursor = 0;
+              private static long tick = 0;
+              private static Vec3d lastStep;
+              private static int side = 1;
+              private static boolean wasOn = false;
+
+              public static void tick(MinecraftClient mc) {
+                  ClientWorld w = mc.world;
+                  ClientPlayerEntity p = mc.player;
+                  if (w == null || p == null) { fake.clear(); cleared.clear(); wasOn = false; return; }
+                  tick++;
+
+                  if (Config.snowfall) snowfall(mc, p);
+
+                  if (!Config.snowWorld) {
+                      if (wasOn) removeAll(w);
+                      wasOn = false;
+                      return;
+                  }
+                  wasOn = true;
+
+                  // заполнение снегом по кругу, порциями
+                  int side2 = RADIUS * 2 + 1;
+                  int total = side2 * side2;
+                  int px = p.getBlockX(), pz = p.getBlockZ();
+                  for (int n = 0; n < PER_TICK; n++) {
+                      cursor = (cursor + 1) % total;
+                      int x = px - RADIUS + cursor % side2;
+                      int z = pz - RADIUS + cursor / side2;
+                      if ((x - px) * (x - px) + (z - pz) * (z - pz) > RADIUS * RADIUS) continue;
+                      place(w, x, z);
+                  }
+
+                  footprints(w, p);
+
+                  if (tick % 40 == 0) {
+                      Iterator<Long> it = fake.iterator();
+                      while (it.hasNext()) {
+                          BlockPos bp = BlockPos.fromLong(it.next());
+                          double dx = bp.getX() - p.getX(), dz = bp.getZ() - p.getZ();
+                          if (dx * dx + dz * dz > 80 * 80 || !w.getBlockState(bp).isOf(Blocks.SNOW)) it.remove();
+                      }
+                      cleared.values().removeIf(t -> tick - t > FOOT_FADE);
+                  }
+              }
+
+              private static void place(ClientWorld w, int x, int z) {
+                  int y = w.getTopY(Heightmap.Type.MOTION_BLOCKING, x, z);
+                  BlockPos pos = new BlockPos(x, y, z);
+                  long key = pos.asLong();
+                  if (cleared.containsKey(key) || fake.contains(key)) return;
+                  if (!w.getBlockState(pos).isAir()) return;
+                  BlockPos below = pos.down();
+                  BlockState bs = w.getBlockState(below);
+                  if (!bs.isSideSolidFullSquare(w, below, Direction.UP)) return;
+                  w.setBlockState(pos, Blocks.SNOW.getDefaultState(), Block.NOTIFY_LISTENERS);
+                  fake.add(key);
+              }
+
+              private static void footprints(ClientWorld w, ClientPlayerEntity p) {
+                  if (!Config.footprints || !p.isOnGround()) return;
+                  Vec3d now = new Vec3d(p.getX(), 0, p.getZ());
+                  if (lastStep == null) { lastStep = now; return; }
+                  if (now.distanceTo(lastStep) < 0.9) return;
+                  lastStep = now;
+                  side = -side;
+                  double yawRad = Math.toRadians(p.getYaw());
+                  double rx = Math.cos(yawRad), rz = Math.sin(yawRad); // вправо от взгляда
+                  BlockPos pos = BlockPos.ofFloored(p.getX() + rx * 0.3 * side, p.getY(), p.getZ() + rz * 0.3 * side);
+                  if (w.getBlockState(pos).isOf(Blocks.SNOW)) {
+                      w.setBlockState(pos, Blocks.AIR.getDefaultState(), Block.NOTIFY_LISTENERS);
+                      fake.remove(pos.asLong());
+                      cleared.put(pos.asLong(), tick);
+                  }
+              }
+
+              private static void snowfall(MinecraftClient mc, ClientPlayerEntity p) {
+                  for (int i = 0; i < 14; i++) {
+                      double a = R.nextDouble() * Math.PI * 2, r = Math.sqrt(R.nextDouble()) * 16;
+                      mc.world.addParticleClient(ParticleTypes.SNOWFLAKE,
+                              p.getX() + Math.cos(a) * r, p.getY() + 3 + R.nextDouble() * 8, p.getZ() + Math.sin(a) * r,
+                              0.02, -0.06, 0.01);
+                  }
+              }
+
+              private static void removeAll(ClientWorld w) {
+                  for (long k : fake) {
+                      BlockPos bp = BlockPos.fromLong(k);
+                      if (w.getBlockState(bp).isOf(Blocks.SNOW)) w.setBlockState(bp, Blocks.AIR.getDefaultState(), Block.NOTIFY_LISTENERS);
+                  }
+                  fake.clear();
+                  cleared.clear();
+              }
+          }
+          EOF_FILE
+      - name: download font
+        run: curl -fsSL -o src/main/resources/assets/aura/font/poppins.ttf https://raw.githubusercontent.com/google/fonts/main/ofl/poppins/Poppins-Medium.ttf
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v4
