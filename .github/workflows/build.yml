@@ -83,6 +83,10 @@ jobs:
               public static float neuroSpeed = 1.0f;   // множитель скорости обученных движений
 
               public static boolean killFx = true;
+              public static int killFxMode = 0;        // 0 Шахед, 1 Взрыв, 2 Тотем, 3 Души
+              public static final String[] KILL_FX = {"Shahed", "Explosion", "Totem", "Souls"};
+              public static boolean killFxSound = true;
+              public static float killFxScale = 1.0f;
               public static boolean hitFx = true;
               public static boolean chinaHatTarget = true;
               public static boolean chinaHatSelf = true;
@@ -179,8 +183,15 @@ jobs:
                       // функции
                       Map.entry("KillAura", "КиллАура"),
                       Map.entry("Aims and hits targets around you", "Наводится и бьёт цели рядом"),
-                      Map.entry("Kill effect (Shahed)", "Эффект килла (Шахед)"),
-                      Map.entry("Drone strike particles on kill", "Налёт дрона при убийстве"),
+                      Map.entry("Kill effect", "Эффект килла"),
+                      Map.entry("Particle effect when a target dies", "Частицы при смерти цели"),
+                      Map.entry("Effect", "Эффект"),
+                      Map.entry("Sound", "Звук"),
+                      Map.entry("Particles", "Количество частиц"),
+                      Map.entry("Shahed", "Шахед"),
+                      Map.entry("Explosion", "Взрыв"),
+                      Map.entry("Totem", "Тотем"),
+                      Map.entry("Souls", "Души"),
                       Map.entry("Hit sparks", "Искры при ударе"),
                       Map.entry("Sparkles when you hit", "Искры при попадании"),
                       Map.entry("Hit bubble", "Пузырь при ударе"),
@@ -301,7 +312,7 @@ jobs:
               public static final List<F> ALL = List.of(
                       new F("KillAura", "Aims and hits targets around you", COMBAT, () -> Config.enabled, v -> Config.enabled = v),
 
-                      new F("Kill effect (Shahed)", "Drone strike particles on kill", VISUALS, () -> Config.killFx, v -> Config.killFx = v),
+                      new F("Kill effect", "Particle effect when a target dies", VISUALS, () -> Config.killFx, v -> Config.killFx = v),
                       new F("Hit sparks", "Sparkles when you hit", VISUALS, () -> Config.hitFx, v -> Config.hitFx = v),
                       new F("Hit bubble", "Expanding bubble on hit", VISUALS, () -> Config.hitBubble, v -> Config.hitBubble = v),
                       new F("China hat (target)", "Hat above your target", VISUALS, () -> Config.chinaHatTarget, v -> Config.chinaHatTarget = v),
@@ -551,7 +562,9 @@ jobs:
               private final float[] tabAnim = new float[TABS.length];
               private final long openAt = System.currentTimeMillis();
               private int tab = Math.min(lastTab, TABS.length - 1);
-              private boolean inAura;
+              private List<Section> page;          // открытая страница настроек функции (null - список карточек)
+              private String pageTitle = "";
+              private final java.util.Map<String, List<Section>> pages = new java.util.HashMap<>();
               private int sec;
               private Row dragging;
               private float oa = 1f; // общая прозрачность на время появления окна
@@ -597,6 +610,15 @@ jobs:
                   aura.add(gen);
                   aura.add(rot);
                   aura.add(leg);
+                  pages.put("KillAura", aura);
+
+                  Section kfx = new Section("General");
+                  kfx.rows.add(cyc("Effect", () -> Lang.t(Config.KILL_FX[Config.killFxMode]),
+                          () -> Config.killFxMode = (Config.killFxMode + 1) % Config.KILL_FX.length,
+                          () -> Config.killFxMode = (Config.killFxMode + Config.KILL_FX.length - 1) % Config.KILL_FX.length));
+                  kfx.rows.add(sl("Particles", 0.5f, 2f, 2, () -> Config.killFxScale, v -> Config.killFxScale = v));
+                  kfx.rows.add(tog("Sound", () -> Config.killFxSound, v -> Config.killFxSound = v));
+                  pages.put("Kill effect", List.of(kfx));
 
                   general.add(cyc("Language", () -> Config.lang == 0 ? "Русский" : "English",
                           () -> Config.lang = 1 - Config.lang, () -> Config.lang = 1 - Config.lang));
@@ -637,6 +659,8 @@ jobs:
 
               // ---------- геометрия ----------
 
+              private void open(String id) { page = pages.get(id); pageTitle = id; sec = 0; }
+
               private int pw() { return Math.min(520, width - 16); }
               private int ph() { return Math.min(320, height - 16); }
               private int px() { return (width - pw()) / 2; }
@@ -672,7 +696,7 @@ jobs:
                   drawSidebar(c, x, y, h, mx, my);
 
                   int cx = x + SB + PAD, cw = w - SB - PAD * 2;
-                  if (inAura) drawAura(c, cx, y, cw, h, mx, my);
+                  if (page != null) drawAura(c, cx, y, cw, h, mx, my);
                   else if (tab == TABS.length - 1) drawGeneral(c, cx, y, cw, h, mx, my);
                   else drawCards(c, cx, y, cw, h, mx, my);
               }
@@ -692,7 +716,7 @@ jobs:
                       Ui.rr(c, tx + 12, ty + th / 2 - 3, 6, 6, 3, al(Ui.mix(0x50FFFFFF, acc, sel ? 1f : 0f)));
                       Ui.draw(c, Lang.t(TABS[i]), Ui.F, tx + 26, Ui.top(ty + th / 2, 11), al(sel ? Ui.WHITE : Ui.mix(Ui.MUTED, Ui.WHITE, a)));
                       final int idx = i;
-                      hit(tx, ty, tw, th).left = () -> { tab = idx; lastTab = idx; inAura = false; };
+                      hit(tx, ty, tw, th).left = () -> { tab = idx; lastTab = idx; page = null; };
                   }
                   Ui.draw(c, Lang.t("Right Shift - menu"), Ui.SMALL, x + 20, y + h - 22, al(0x70FFFFFF));
               }
@@ -716,7 +740,7 @@ jobs:
                       Features.F f = list.get(i);
                       int idx = Features.ALL.indexOf(f);
                       int rx = cx + (i % cols) * (cwid + gap), ry = top + (i / cols) * (ch + gap);
-                      boolean on = f.on(), hasGear = f.id().equals("KillAura");
+                      boolean on = f.on(), hasGear = pages.containsKey(f.id());
                       boolean hov = mx >= rx && mx < rx + cwid && my >= ry && my < ry + ch;
                       cardOn[idx] += ((on ? 1f : 0f) - cardOn[idx]) * 0.25f;
                       cardHover[idx] += ((hov ? 1f : 0f) - cardHover[idx]) * 0.25f;
@@ -737,11 +761,11 @@ jobs:
                           boolean gh = mx >= gx && mx < gx + 20 && my >= gy && my < gy + 20;
                           Ui.rr(c, gx, gy, 20, 20, 7, al(gh ? 0x30FFFFFF : 0x14FFFFFF));
                           for (int d = 0; d < 3; d++) c.fill(gx + 5 + d * 4, gy + 9, gx + 7 + d * 4, gy + 11, al(Ui.WHITE));
-                          hit(gx, gy, 20, 20).left = () -> { inAura = true; sec = 0; };
+                          hit(gx, gy, 20, 20).left = () -> open(f.id());
                       }
                       Hit card = hit(rx, ry, cwid, ch);
                       card.left = () -> f.set().accept(!f.on());
-                      if (hasGear) card.right = () -> { inAura = true; sec = 0; };
+                      if (hasGear) card.right = () -> open(f.id());
                   }
               }
 
@@ -754,14 +778,14 @@ jobs:
                   boolean bh = mx >= cx && mx < cx + bw && my >= y + 12 && my < y + 34;
                   Ui.rr(c, cx, y + 12, bw, 22, 8, al(bh ? 0x30FFFFFF : 0x16FFFFFF));
                   Ui.draw(c, back, Ui.F, cx + 9, Ui.top(y + 23, 11), al(Ui.WHITE));
-                  hit(cx, y + 12, bw, 22).left = () -> inAura = false;
-                  Ui.draw(c, Lang.t("KillAura"), Ui.TITLE, cx + bw + 14, y + 16, al(Ui.WHITE));
+                  hit(cx, y + 12, bw, 22).left = () -> page = null;
+                  Ui.draw(c, Lang.t(pageTitle), Ui.TITLE, cx + bw + 14, y + 16, al(Ui.WHITE));
                   Ui.drawRight(c, Lang.t("RMB - back"), Ui.SMALL, cx + cw, y + 20, al(0x70FFFFFF));
 
                   // разделы
                   int chipX = cx;
-                  for (int i = 0; i < aura.size(); i++) {
-                      String n = Lang.t(aura.get(i).name);
+                  for (int i = 0; i < page.size(); i++) {
+                      String n = Lang.t(page.get(i).name);
                       int tw = Ui.w(n, Ui.F) + 22;
                       boolean sel = i == sec, hov = mx >= chipX && mx < chipX + tw && my >= y + 44 && my < y + 66;
                       Ui.rr(c, chipX, y + 44, tw, 22, 11, al(sel ? Ui.withA(acc, 0x58) : hov ? 0x20FFFFFF : 0x12FFFFFF));
@@ -771,7 +795,7 @@ jobs:
                       hit(chipX, y + 44, tw, 22).left = () -> sec = idx;
                       chipX += tw + 6;
                   }
-                  drawRows(c, aura.get(sec).rows, cx, y + 76, cw, y + h - 14, mx, my);
+                  drawRows(c, page.get(sec).rows, cx, y + 76, cw, y + h - 14, mx, my);
               }
 
               /** Вкладка Settings: общие настройки без карточек. */
@@ -869,7 +893,7 @@ jobs:
                               return true;
                           }
                       }
-                      if (b == 1 && inAura) { inAura = false; return true; }
+                      if (b == 1 && page != null) { page = null; return true; }
                   }
                   return super.mouseClicked(click, doubled);
               }
@@ -1460,7 +1484,7 @@ jobs:
                       if (mc.world.getTime() - KillAura.lastHitTime > 60) KillAura.lastHit = null;
                       else if (!e.isAlive() || e.isRemoved() || e.getHealth() <= 0f) {
                           KillAura.lastHit = null;
-                          if (Config.killFx) spawn(new Vec3d(e.getX(), e.getY() + e.getHeight() / 2.0, e.getZ()));
+                          if (Config.killFx) kill(mc, new Vec3d(e.getX(), e.getY() + e.getHeight() / 2.0, e.getZ()));
                       }
                   }
 
@@ -1472,6 +1496,24 @@ jobs:
                       Vec3d pos = f.start.lerp(f.hit, t);
                       drawDrone(mc, pos, f.hit.subtract(f.start).normalize());
                       if (f.age >= FLIGHT) { explode(mc, f.hit); it.remove(); }
+                  }
+              }
+
+              /** Выбор эффекта по настройке. */
+              private static void kill(MinecraftClient mc, Vec3d c) {
+                  int n = Math.max(1, Math.round(30 * Config.killFxScale));
+                  switch (Config.killFxMode) {
+                      case 1 -> explode(mc, c);
+                      case 2 -> {
+                          for (int i = 0; i < n * 2; i++)
+                              p(mc, ParticleTypes.TOTEM_OF_UNDYING, c, R.nextGaussian() * 0.4, R.nextDouble() * 0.6, R.nextGaussian() * 0.4);
+                          if (Config.killFxSound) mc.world.playSound(mc.player, c.x, c.y, c.z, SoundEvents.ITEM_TOTEM_USE, SoundCategory.MASTER, 1.0f, 1.0f);
+                      }
+                      case 3 -> {
+                          for (int i = 0; i < n * 2; i++)
+                              p(mc, i % 2 == 0 ? ParticleTypes.SOUL : ParticleTypes.SOUL_FIRE_FLAME, c, R.nextGaussian() * 0.08, 0.1 + R.nextDouble() * 0.15, R.nextGaussian() * 0.08);
+                      }
+                      default -> spawn(c);
                   }
               }
 
@@ -1503,11 +1545,11 @@ jobs:
 
               private static void explode(MinecraftClient mc, Vec3d c) {
                   p(mc, ParticleTypes.EXPLOSION_EMITTER, c, 0, 0, 0);
-                  for (int i = 0; i < 50; i++)
+                  for (int i = 0; i < Math.round(50 * Config.killFxScale); i++)
                       p(mc, ParticleTypes.FLAME, c, R.nextGaussian() * 0.25, R.nextDouble() * 0.3, R.nextGaussian() * 0.25);
-                  for (int i = 0; i < 30; i++)
+                  for (int i = 0; i < Math.round(30 * Config.killFxScale); i++)
                       p(mc, ParticleTypes.LARGE_SMOKE, c, R.nextGaussian() * 0.15, R.nextDouble() * 0.25, R.nextGaussian() * 0.15);
-                  mc.world.playSound(mc.player, c.x, c.y, c.z, SoundEvents.ENTITY_GENERIC_EXPLODE, SoundCategory.MASTER, 4.0f, 0.85f);
+                  if (Config.killFxSound) mc.world.playSound(mc.player, c.x, c.y, c.z, SoundEvents.ENTITY_GENERIC_EXPLODE, SoundCategory.MASTER, 4.0f, 0.85f);
               }
           }
           EOF_FILE
@@ -1817,62 +1859,4 @@ jobs:
 
               public static void save() {
                   try {
-                      StringBuilder sb = new StringBuilder();
-                      sb.append("v1 ").append(fitA).append(' ').append(fitB).append(' ').append(reactMs).append(' ').append(clickMs).append('\n');
-                      for (Leg l : legs) {
-                          sb.append(l.id).append(' ').append(l.durMs);
-                          for (int k = 0; k < N; k++) sb.append(' ').append(l.along[k]).append(' ').append(l.perp[k]);
-                          sb.append('\n');
-                      }
-                      Files.writeString(file(), sb.toString());
-                  } catch (IOException | RuntimeException e) {
-                      System.err.println("[aura] neuro save failed: " + e);
-                  }
-              }
-
-              public static void load() {
-                  try {
-                      Path f = file();
-                      if (!Files.exists(f)) return;
-                      List<String> lines = Files.readAllLines(f);
-                      String[] h = lines.get(0).trim().split(" ");
-                      if (!h[0].equals("v1")) return;
-                      float a = Float.parseFloat(h[1]), b = Float.parseFloat(h[2]);
-                      float rc = Float.parseFloat(h[3]), cl = Float.parseFloat(h[4]);
-                      List<Leg> out = new ArrayList<>();
-                      for (int i = 1; i < lines.size(); i++) {
-                          String[] p = lines.get(i).trim().split(" ");
-                          if (p.length != 2 + 2 * N) continue;
-                          Leg l = new Leg();
-                          l.id = Float.parseFloat(p[0]);
-                          l.durMs = Float.parseFloat(p[1]);
-                          for (int k = 0; k < N; k++) {
-                              l.along[k] = Float.parseFloat(p[2 + 2 * k]);
-                              l.perp[k] = Float.parseFloat(p[3 + 2 * k]);
-                          }
-                          out.add(l);
-                      }
-                      legs.clear();
-                      legs.addAll(out);
-                      fitA = a; fitB = b; reactMs = rc; clickMs = cl;
-                  } catch (IOException | RuntimeException e) {
-                      legs.clear();
-                      System.err.println("[aura] neuro load failed: " + e);
-                  }
-              }
-
-              public static void reset() {
-                  legs.clear();
-                  try { Files.deleteIfExists(file()); } catch (IOException ignored) { }
-              }
-          }
-          EOF_FILE
-          cat > src/main/java/example/NeuroTrainScreen.java <<'EOF_FILE'
-          package example;
-
-          import java.util.ArrayList;
-          import java.util.List;
-          import java.util.Random;
-          import net.minecraft.client.MinecraftClient;
-          import net.minecraft.client.gui.Click;
-          import net.minec
+                      StringBuilder sb = new StringBu
