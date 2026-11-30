@@ -87,6 +87,10 @@ jobs:
               public static boolean chinaHatTarget = true;
               public static boolean chinaHatSelf = true;
               public static boolean targetRing = true;
+              public static boolean hitBubble = true;
+              public static boolean halo = false;
+              public static boolean trails = false;
+              public static boolean jumpCircles = true;
               public static boolean snowWorld = false;
               public static boolean snowfall = false;
               public static boolean footprints = true;
@@ -163,7 +167,7 @@ jobs:
               private static class Row {
                   final String name; final boolean slider; final float min, max;
                   final Supplier<Float> get; final Consumer<Float> set; float anim;
-                  Supplier<String> label; Runnable click;
+                  Supplier<String> label; Runnable click; List<Row> sub;
                   Row(String n, boolean s, float mi, float ma, Supplier<Float> g, Consumer<Float> st) {
                       name = n; slider = s; min = mi; max = ma; get = g; set = st; anim = s ? 0 : g.get();
                   }
@@ -172,61 +176,80 @@ jobs:
               static int lastTab = 0;
               private static final int MAX_ROWS = 8;
               private static final int TAB_W = 54, TAB_STEP = 58;
-              private static final String[] TAB_NAMES = {"Combat", "Legit", "Visuals", "Neuro"};
+              private static final String[] TAB_NAMES = {"Combat", "Visuals", "World"};
               private final List<List<Row>> tabs = new ArrayList<>();
-              private final List<Row> combatNeuro;
-              private int tab = lastTab;
+              private int tab = Math.min(lastTab, TAB_NAMES.length - 1);
               private Row dragging;
+              private Row open;   // функция, у которой открыто меню настроек (ПКМ), либо null
 
-              private List<Row> rows() {
-                  if (tab == 0 && Config.mode == 3) return combatNeuro; // у режима Neuro появляется кнопка «Обучить»
-                  return tabs.get(tab);
-              }
+              private List<Row> rows() { return open != null ? open.sub : tabs.get(tab); }
 
               static void openTrainer() { MinecraftClient.getInstance().setScreen(new NeuroTrainScreen()); }
 
+              private static Row with(Row r, List<Row> sub) { r.sub = sub; return r; }
+
+              private static boolean legitAll() { return Config.rayCheck && Config.sticky && Config.needLos && Config.pauseOnUse; }
+
+              private static void setLegit(boolean v) {
+                  Config.rayCheck = v; Config.sticky = v; Config.needLos = v; Config.pauseOnUse = v;
+              }
+
               public GlassScreen() {
                   super(Text.literal("Aura"));
-                  List<Row> combat = new ArrayList<>();
-                  combat.add(tog("KillAura", () -> Config.enabled, v -> Config.enabled = v));
-                  combat.add(cyc("Rotation mode", () -> Config.MODES[Config.mode], () -> Config.mode = (Config.mode + 1) % Config.MODES.length));
-                  combat.add(sl("Range", 2f, 6f, () -> Config.range, v -> Config.range = v));
-                  combat.add(sl("Miss chance", 0f, 0.5f, () -> Config.missChance, v -> Config.missChance = v));
-                  combat.add(sl("Rotation speed", 0.05f, 1f, () -> Config.rotSpeed, v -> Config.rotSpeed = v));
-                  combat.add(sl("FOV", 30f, 360f, () -> Config.fov, v -> Config.fov = v));
-                  combat.add(tog("Auto attack", () -> Config.autoAttack, v -> Config.autoAttack = v));
-                  combatNeuro = new ArrayList<>(combat);
-                  combatNeuro.add(2, cyc("Neuro", () -> Neuro.trained() ? "Переобучить" : "Обучить", GlassScreen::openTrainer));
 
-                  List<Row> legit = new ArrayList<>();
-                  legit.add(tog("Ray check", () -> Config.rayCheck, v -> Config.rayCheck = v));
-                  legit.add(tog("Sticky target", () -> Config.sticky, v -> Config.sticky = v));
-                  legit.add(tog("Line of sight", () -> Config.needLos, v -> Config.needLos = v));
-                  legit.add(tog("Pause on use", () -> Config.pauseOnUse, v -> Config.pauseOnUse = v));
-                  legit.add(tog("Players", () -> Config.players, v -> Config.players = v));
-                  legit.add(tog("Mobs", () -> Config.mobs, v -> Config.mobs = v));
-                  legit.add(tog("Debug line", () -> Config.debug, v -> Config.debug = v));
+                  // ПКМ по функции открывает её настройки
+                  List<Row> auraSub = new ArrayList<>();
+                  auraSub.add(sl("Range", 2f, 6f, () -> Config.range, v -> Config.range = v));
+                  auraSub.add(sl("Miss chance", 0f, 0.5f, () -> Config.missChance, v -> Config.missChance = v));
+                  auraSub.add(sl("FOV", 30f, 360f, () -> Config.fov, v -> Config.fov = v));
+                  auraSub.add(tog("Auto attack", () -> Config.autoAttack, v -> Config.autoAttack = v));
+                  auraSub.add(tog("Players", () -> Config.players, v -> Config.players = v));
+                  auraSub.add(tog("Mobs", () -> Config.mobs, v -> Config.mobs = v));
+                  auraSub.add(tog("Debug line", () -> Config.debug, v -> Config.debug = v));
+
+                  List<Row> rotSub = new ArrayList<>();
+                  rotSub.add(cyc("Mode", () -> Config.MODES[Config.mode], () -> Config.mode = (Config.mode + 1) % Config.MODES.length));
+                  rotSub.add(sl("Rotation speed", 0.05f, 1f, () -> Config.rotSpeed, v -> Config.rotSpeed = v));
+                  rotSub.add(sl("Neuro speed", 0.5f, 2f, () -> Config.neuroSpeed, v -> Config.neuroSpeed = v));
+
+                  List<Row> neuroSub = new ArrayList<>();
+                  neuroSub.add(tog("Use Neuro rotation", () -> Config.mode == 3, v -> { if (v) Config.mode = 3; else if (Config.mode == 3) Config.mode = 1; }));
+                  neuroSub.add(cyc("Status", () -> Neuro.trained() ? Neuro.count() + " moves" : "не обучено", () -> {}));
+                  neuroSub.add(cyc("Training", () -> Neuro.trained() ? "Переобучить" : "Обучить", GlassScreen::openTrainer));
+                  neuroSub.add(sl("Neuro speed", 0.5f, 2f, () -> Config.neuroSpeed, v -> Config.neuroSpeed = v));
+                  neuroSub.add(cyc("Data", () -> "Сбросить", Neuro::reset));
+
+                  List<Row> legitSub = new ArrayList<>();
+                  legitSub.add(tog("Ray check", () -> Config.rayCheck, v -> Config.rayCheck = v));
+                  legitSub.add(tog("Sticky target", () -> Config.sticky, v -> Config.sticky = v));
+                  legitSub.add(tog("Line of sight", () -> Config.needLos, v -> Config.needLos = v));
+                  legitSub.add(tog("Pause on use", () -> Config.pauseOnUse, v -> Config.pauseOnUse = v));
+
+                  List<Row> combat = new ArrayList<>();
+                  combat.add(with(tog("KillAura", () -> Config.enabled, v -> Config.enabled = v), auraSub));
+                  combat.add(with(cyc("Rotation", () -> Config.MODES[Config.mode], () -> Config.mode = (Config.mode + 1) % Config.MODES.length), rotSub));
+                  combat.add(with(cyc("Neuro", () -> Neuro.trained() ? "Переобучить" : "Обучить", GlassScreen::openTrainer), neuroSub));
+                  combat.add(with(tog("Legit", GlassScreen::legitAll, GlassScreen::setLegit), legitSub));
 
                   List<Row> vis = new ArrayList<>();
                   vis.add(tog("Kill effect (Shahed)", () -> Config.killFx, v -> Config.killFx = v));
                   vis.add(tog("Hit sparks", () -> Config.hitFx, v -> Config.hitFx = v));
+                  vis.add(tog("Hit bubble", () -> Config.hitBubble, v -> Config.hitBubble = v));
                   vis.add(tog("China hat (target)", () -> Config.chinaHatTarget, v -> Config.chinaHatTarget = v));
                   vis.add(tog("China hat (self)", () -> Config.chinaHatSelf, v -> Config.chinaHatSelf = v));
                   vis.add(tog("Target ring", () -> Config.targetRing, v -> Config.targetRing = v));
-                  vis.add(tog("Snow world", () -> Config.snowWorld, v -> Config.snowWorld = v));
-                  vis.add(tog("Snowfall", () -> Config.snowfall, v -> Config.snowfall = v));
-                  vis.add(tog("Footprints", () -> Config.footprints, v -> Config.footprints = v));
+                  vis.add(tog("Halo", () -> Config.halo, v -> Config.halo = v));
 
-                  List<Row> neuro = new ArrayList<>();
-                  neuro.add(cyc("Status", () -> Neuro.trained() ? Neuro.count() + " moves" : "не обучено", () -> {}));
-                  neuro.add(cyc("Training", () -> Neuro.trained() ? "Переобучить" : "Обучить", GlassScreen::openTrainer));
-                  neuro.add(sl("Neuro speed", 0.5f, 2f, () -> Config.neuroSpeed, v -> Config.neuroSpeed = v));
-                  neuro.add(cyc("Data", () -> "Сбросить", Neuro::reset));
+                  List<Row> world = new ArrayList<>();
+                  world.add(tog("Jump circles", () -> Config.jumpCircles, v -> Config.jumpCircles = v));
+                  world.add(tog("Trails", () -> Config.trails, v -> Config.trails = v));
+                  world.add(tog("Snow world", () -> Config.snowWorld, v -> Config.snowWorld = v));
+                  world.add(tog("Snowfall", () -> Config.snowfall, v -> Config.snowfall = v));
+                  world.add(tog("Footprints", () -> Config.footprints, v -> Config.footprints = v));
 
                   tabs.add(combat);
-                  tabs.add(legit);
                   tabs.add(vis);
-                  tabs.add(neuro);
+                  tabs.add(world);
               }
 
               private static Row cyc(String n, Supplier<String> label, Runnable click) {
@@ -262,7 +285,9 @@ jobs:
 
                   // заголовок
                   text(c, "AURA", x + 18, y + 16, 0xFFFFFFFF);
-                  text(c, "client", x + 18, y + 30, 0x80FFFFFF);
+                  if (open != null) text(c, "< " + open.name, x + 18, y + 30, 0xFFFFFFFF);
+                  else text(c, "client", x + 18, y + 30, 0x80FFFFFF);
+                  text(c, open != null ? "ПКМ или < назад" : "ПКМ по функции - настройки", x + 18, y + h - 16, 0x50FFFFFF);
                   for (int i = 0; i < TAB_NAMES.length; i++) {
                       int tx = tabX(i);
                       rr(c, tx, y + 14, TAB_W, 20, 10, i == tab ? 0x48FFFFFF : 0x14FFFFFF);
@@ -302,27 +327,43 @@ jobs:
                   }
               }
 
+              private Row rowAt(double mx, double my) {
+                  int x = px(), y = py();
+                  List<Row> rows = rows();
+                  for (int i = 0; i < rows.size(); i++) {
+                      int ry = y + HEAD + i * ROW_H;
+                      if (mx >= x + 8 && mx <= x + PW - 8 && my >= ry && my < ry + ROW_H) return rows.get(i);
+                  }
+                  return null;
+              }
+
               @Override
               public boolean mouseClicked(Click click, boolean doubled) {
+                  int x = px(), y = py();
+                  if (click.button() == 1) {
+                      if (open != null) { open = null; return true; }
+                      Row r = rowAt(click.x(), click.y());
+                      if (r != null && r.sub != null) { open = r; return true; }
+                      return true;
+                  }
                   if (click.button() == 0) {
-                      int x = px(), y = py();
                       for (int i = 0; i < TAB_NAMES.length; i++) {
                           int tx = tabX(i);
                           if (click.x() >= tx && click.x() <= tx + TAB_W && click.y() >= y + 14 && click.y() <= y + 34) {
-                              tab = i; lastTab = i;
+                              tab = i; lastTab = i; open = null;
                               return true;
                           }
                       }
-                      List<Row> rows = rows();
-                      for (int i = 0; i < rows.size(); i++) {
-                          Row r = rows.get(i);
-                          int ry = y + HEAD + i * ROW_H;
-                          if (click.x() >= x + 8 && click.x() <= x + PW - 8 && click.y() >= ry && click.y() < ry + ROW_H) {
-                              if (r.slider) { dragging = r; setFromMouse(r, click.x()); }
-                              else if (r.click != null) r.click.run();
-                              else r.set.accept(r.get.get() < 0.5f ? 1f : 0f);
-                              return true;
-                          }
+                      if (open != null && click.x() >= x + 10 && click.x() <= x + 130 && click.y() >= y + 26 && click.y() <= y + 44) {
+                          open = null;
+                          return true;
+                      }
+                      Row r = rowAt(click.x(), click.y());
+                      if (r != null) {
+                          if (r.slider) { dragging = r; setFromMouse(r, click.x()); }
+                          else if (r.click != null) r.click.run();
+                          else r.set.accept(r.get.get() < 0.5f ? 1f : 0f);
+                          return true;
                       }
                   }
                   return super.mouseClicked(click, doubled);
@@ -1247,7 +1288,11 @@ jobs:
           cat > src/main/java/example/Visuals.java <<'EOF_FILE'
           package example;
 
+          import java.util.ArrayList;
+          import java.util.Iterator;
+          import java.util.List;
           import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.network.ClientPlayerEntity;
           import net.minecraft.entity.Entity;
           import net.minecraft.particle.DustParticleEffect;
           import net.minecraft.particle.ParticleTypes;
@@ -1255,10 +1300,24 @@ jobs:
           /** Визуалы на частицах: китайская шляпа, кольцо под целью, искры при ударе. */
           public class Visuals {
               private static long t;
+              private static boolean wasGround = true;
+              private static final List<double[]> circles = new ArrayList<>(); // x, y, z, возраст
+              private static final List<double[]> bubbles = new ArrayList<>(); // x, y, z, возраст, радиус цели
+
 
               public static void tick(MinecraftClient mc) {
                   if (mc.world == null || mc.player == null) return;
                   t++;
+                  ClientPlayerEntity me = mc.player;
+                  boolean g = me.isOnGround();
+                  if (Config.jumpCircles && wasGround && !g && me.getVelocity().y > 0.1) circles.add(new double[]{me.getX(), me.getY() + 0.05, me.getZ(), 0});
+                  wasGround = g;
+                  tickCircles(mc);
+                  tickBubbles(mc);
+                  if (Config.halo && !mc.options.getPerspective().isFirstPerson()) halo(mc, me);
+                  if (Config.trails && me.getVelocity().horizontalLengthSquared() > 0.0004) {
+                      dust(mc, me.getX() + (Math.random() - 0.5) * 0.3, me.getY() + 0.1 + Math.random() * 0.2, me.getZ() + (Math.random() - 0.5) * 0.3, rainbow((t % 100) / 100f));
+                  }
                   if (Config.chinaHatSelf && !mc.options.getPerspective().isFirstPerson()) hat(mc, mc.player, 0f);
                   Entity tg = KillAura.currentTarget();
                   if (tg != null) {
@@ -1292,7 +1351,47 @@ jobs:
                   }
               }
 
+              /** Круг, расходящийся от места прыжка. */
+              private static void tickCircles(MinecraftClient mc) {
+                  for (Iterator<double[]> it = circles.iterator(); it.hasNext(); ) {
+                      double[] c = it.next();
+                      double rad = 0.3 + c[3] * 0.13;
+                      float hue = (float) (c[3] / 30.0) + (t % 60) / 60f;
+                      for (int j = 0; j < 10; j++) {
+                          double a = (j + Math.random()) * Math.PI * 2 / 10;
+                          dust(mc, c[0] + Math.cos(a) * rad, c[1], c[2] + Math.sin(a) * rad, rainbow(hue));
+                      }
+                      if (++c[3] > 14) it.remove();
+                  }
+              }
+
+              /** Пузырь: сфера из пыли вокруг цели, растёт и пропадает. */
+              private static void tickBubbles(MinecraftClient mc) {
+                  for (Iterator<double[]> it = bubbles.iterator(); it.hasNext(); ) {
+                      double[] b = it.next();
+                      double rad = b[4] + b[3] * 0.1;
+                      float hue = (float) (b[3] / 20.0) + (t % 80) / 80f;
+                      for (int j = 0; j < 14; j++) {
+                          double x = Math.random() * 2 - 1, y = Math.random() * 2 - 1, z = Math.random() * 2 - 1;
+                          double len = Math.sqrt(x * x + y * y + z * z);
+                          if (len < 1e-3) continue;
+                          dust(mc, b[0] + x / len * rad, b[1] + y / len * rad, b[2] + z / len * rad, rainbow(hue + (float) Math.random() * 0.1f));
+                      }
+                      if (++b[3] > 8) it.remove();
+                  }
+              }
+
+              /** Нимб: золотое кольцо над головой. */
+              private static void halo(MinecraftClient mc, Entity e) {
+                  double y = e.getY() + e.getHeight() + 0.3;
+                  for (int j = 0; j < 3; j++) {
+                      double a = t * 0.1 + j * Math.PI * 2 / 3;
+                      dust(mc, e.getX() + Math.cos(a) * 0.33, y, e.getZ() + Math.sin(a) * 0.33, 0xFFD060);
+                  }
+              }
+
               public static void hit(MinecraftClient mc, Entity e) {
+                  if (Config.hitBubble && e != null) bubbles.add(new double[]{e.getX(), e.getY() + e.getHeight() * 0.5, e.getZ(), 0, Math.max(0.5, e.getWidth() * 0.8)});
                   if (!Config.hitFx || mc.world == null || e == null) return;
                   for (int i = 0; i < 6; i++) {
                       mc.world.addParticleClient(ParticleTypes.ENCHANTED_HIT,
